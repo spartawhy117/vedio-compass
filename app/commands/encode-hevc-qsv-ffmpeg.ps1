@@ -28,7 +28,7 @@ $videoArguments = @(
     "-b:v", ("{0}k" -f $VideoBitrateKbps)
     "-profile:v", "main"
     "-preset:v", "veryfast"
-    "-async_depth", "8"
+    "-async_depth", "30"
     "-look_ahead", "0"
 )
 

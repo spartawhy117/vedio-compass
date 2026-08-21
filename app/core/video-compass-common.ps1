@@ -129,12 +129,248 @@ function Initialize-VideoCompassGlobals {
     if (-not (Get-Variable -Name "VideoCompassProgressRenderState" -Scope Global -ErrorAction SilentlyContinue)) {
         $global:VideoCompassProgressRenderState = @{}
     }
+
+    if (-not (Get-Variable -Name "VideoCompassProgressTextLineActive" -Scope Global -ErrorAction SilentlyContinue)) {
+        $global:VideoCompassProgressTextLineActive = $false
+    }
+
+    if (-not (Get-Variable -Name "VideoCompassTuiState" -Scope Global -ErrorAction SilentlyContinue)) {
+        $global:VideoCompassTuiState = $null
+    }
 }
 
 Initialize-VideoCompassGlobals
 
 function Reset-VideoCompassProgressRenderState {
     $global:VideoCompassProgressRenderState = @{}
+    $global:VideoCompassProgressTextLineActive = $false
+}
+
+function Get-VideoCompassStatusLineWidth {
+    try {
+        $width = [Console]::WindowWidth
+    } catch {
+        $width = 0
+    }
+
+    if ($width -lt 40) {
+        $width = 80
+    }
+
+    return ([Math]::Max($width - 2, 20))
+}
+
+function Get-VideoCompassShortFileName {
+    param(
+        [Parameter(Mandatory = $true)]
+        [string]$Path,
+
+        [int]$MaxDisplayWidth = 10
+    )
+
+    $name = [System.IO.Path]::GetFileName($Path)
+    $width = 0
+    $builder = New-Object System.Text.StringBuilder
+    foreach ($ch in $name.ToCharArray()) {
+        $charWidth = if (Test-VideoCompassWideChar -Char $ch) { 2 } else { 1 }
+        if (($width + $charWidth) -gt $MaxDisplayWidth) {
+            break
+        }
+        [void]$builder.Append($ch)
+        $width += $charWidth
+    }
+
+    $truncated = $builder.ToString()
+    if ($truncated -ne $name) {
+        $truncated += ".."
+    }
+
+    return $truncated
+}
+
+function Get-VideoCompassQuotedArgumentString {
+    param(
+        [Parameter(Mandatory = $true)]
+        [string[]]$ArgumentList
+    )
+
+    return (($ArgumentList | ForEach-Object {
+        if ($_ -match '[\s"]') {
+            '"' + ($_ -replace '"', '\"') + '"'
+        } else {
+            $_
+        }
+    }) -join ' ')
+}
+
+function Test-VideoCompassWideChar {
+    param(
+        [Parameter(Mandatory = $true)]
+        [char]$Char
+    )
+
+    $code = [int]$Char
+    return (
+        ($code -ge 0x1100 -and $code -le 0x115F) -or
+        $code -eq 0x2329 -or $code -eq 0x232A -or
+        ($code -ge 0x2E80 -and $code -le 0xA4CF) -or
+        ($code -ge 0xAC00 -and $code -le 0xD7A3) -or
+        ($code -ge 0xF900 -and $code -le 0xFAFF) -or
+        ($code -ge 0xFE30 -and $code -le 0xFE4F) -or
+        ($code -ge 0xFF00 -and $code -le 0xFF60) -or
+        ($code -ge 0xFFE0 -and $code -le 0xFFE6)
+    )
+}
+
+function Get-VideoCompassPaddedStatusLine {
+    param(
+        [string]$Text = "",
+
+        [int]$TargetWidth = 100
+    )
+
+    $width = 0
+    $builder = New-Object System.Text.StringBuilder
+    foreach ($ch in $Text.ToCharArray()) {
+        $charWidth = if (Test-VideoCompassWideChar -Char $ch) { 2 } else { 1 }
+
+        if (($width + $charWidth) -gt $TargetWidth) {
+            break
+        }
+
+        [void]$builder.Append($ch)
+        $width += $charWidth
+    }
+
+    if ($width -ge $TargetWidth) {
+        return $builder.ToString()
+    }
+
+    return ($builder.ToString() + (' ' * ($TargetWidth - $width)))
+}
+
+function Initialize-VideoCompassTui {
+    param(
+        [int]$WorkerCount = 1
+    )
+
+    if ([Console]::IsErrorRedirected) {
+        return
+    }
+
+    $height = 25
+    try {
+        $height = [Console]::WindowHeight
+    } catch {
+    }
+
+    if ($height -lt 12) {
+        $height = 25
+    }
+
+    $global:VideoCompassTuiState = @{
+        Active = $true
+        WorkerCount = $WorkerCount
+        Height = $height
+        LogStartRow = $WorkerCount + 2
+        LogRow = $WorkerCount + 2
+    }
+
+    $separator = ('-' * (Get-VideoCompassStatusLineWidth))
+    Write-VideoCompassTuiRow -Row 0 -Text "正在准备压缩任务..."
+    for ($slot = 1; $slot -le $WorkerCount; $slot++) {
+        Write-VideoCompassTuiRow -Row $slot -Text ("槽位 {0}: 等待中..." -f $slot)
+    }
+    Write-VideoCompassTuiRow -Row ($WorkerCount + 1) -Text $separator
+    Write-VideoCompassTuiRow -Row ($WorkerCount + 2) -Text "按 q 可中断压缩并返回主菜单。"
+    $global:VideoCompassTuiState.LogRow = $WorkerCount + 3
+}
+
+function Write-VideoCompassTuiRow {
+    param(
+        [Parameter(Mandatory = $true)]
+        [int]$Row,
+
+        [string]$Text = ""
+    )
+
+    if (-not $global:VideoCompassTuiState -or -not $global:VideoCompassTuiState.Active) {
+        return
+    }
+
+    $width = Get-VideoCompassStatusLineWidth
+    $padded = Get-VideoCompassPaddedStatusLine -Text $Text -TargetWidth $width
+    try {
+        [Console]::Error.Write(("$([char]27)[{0};1H{1}" -f ($Row + 1), $padded))
+    } catch {
+    }
+}
+
+function Write-VideoCompassTuiLog {
+    param(
+        [string]$Text = "",
+
+        [ConsoleColor]$ForegroundColor = [ConsoleColor]::Gray
+    )
+
+    if (-not $global:VideoCompassTuiState -or -not $global:VideoCompassTuiState.Active) {
+        if ($ForegroundColor -eq [ConsoleColor]::Gray) {
+            Write-Host $Text
+        } else {
+            Write-Host $Text -ForegroundColor $ForegroundColor
+        }
+        return
+    }
+
+    $state = $global:VideoCompassTuiState
+    $lastRow = [Math]::Max($state.Height - 1, 0)
+    $logRow = [int]$state.LogRow
+    if ($logRow -gt $lastRow) {
+        for ($row = [int]$state.LogStartRow; $row -le $lastRow; $row++) {
+            Write-VideoCompassTuiRow -Row $row -Text ""
+        }
+        $logRow = [int]$state.LogStartRow
+    }
+
+    $width = Get-VideoCompassStatusLineWidth
+    $padded = Get-VideoCompassPaddedStatusLine -Text $Text -TargetWidth $width
+    try {
+        $oldColor = [Console]::ForegroundColor
+        [Console]::ForegroundColor = $ForegroundColor
+        [Console]::Error.Write(("$([char]27)[{0};1H{1}" -f ($logRow + 1), $padded))
+    } catch {
+    }
+
+    $state.LogRow = $logRow + 1
+}
+
+function Reset-VideoCompassTui {
+    if (-not $global:VideoCompassTuiState -or -not $global:VideoCompassTuiState.Active) {
+        return
+    }
+
+    try {
+        [Console]::Error.Write("`n")
+    } catch {
+    }
+
+    $global:VideoCompassTuiState.Active = $false
+}
+
+function Test-VideoCompassAbortKeyPressed {
+    if ([Console]::IsInputRedirected) {
+        return $false
+    }
+
+    try {
+        if ([Console]::KeyAvailable) {
+            $key = [Console]::ReadKey($true)
+            return ($key.Key -eq [ConsoleKey]::Q)
+        }
+    } catch {
+    }
+
+    return $false
 }
 
 function Write-VideoCompassProgress {
@@ -202,6 +438,106 @@ function Write-VideoCompassProgress {
     }
 
     if (-not $shouldWrite) {
+        return
+    }
+
+    if (Test-VideoCompassTextOnlyMainProgress) {
+        if ($null -eq $global:VideoCompassProgressTextLineActive) {
+            $global:VideoCompassProgressTextLineActive = $false
+        }
+
+        if ($global:VideoCompassTuiState -and $global:VideoCompassTuiState.Active) {
+            if (-not $Completed) {
+                if ($Id -eq 2) {
+                    $statusParts = New-Object System.Collections.Generic.List[string]
+                    if (-not [string]::IsNullOrWhiteSpace($Activity)) {
+                        $statusParts.Add($Activity)
+                    }
+                    if (-not [string]::IsNullOrWhiteSpace($Status)) {
+                        $statusParts.Add($Status)
+                    }
+                    if (-not [string]::IsNullOrWhiteSpace($CurrentOperation)) {
+                        $statusParts.Add($CurrentOperation)
+                    }
+                    Write-VideoCompassTuiRow -Row 0 -Text ($statusParts -join " | ")
+                } elseif ($Id -gt 20 -and $ParentId -eq 2) {
+                    $slot = $Id - 20
+                    if ($slot -ge 1 -and $slot -le $global:VideoCompassTuiState.WorkerCount) {
+                        $slotParts = New-Object System.Collections.Generic.List[string]
+                        if (-not [string]::IsNullOrWhiteSpace($Activity)) {
+                            $slotParts.Add($Activity)
+                        }
+                        if (-not [string]::IsNullOrWhiteSpace($Status)) {
+                            $slotParts.Add($Status)
+                        }
+                        Write-VideoCompassTuiRow -Row $slot -Text ($slotParts -join " | ")
+                    }
+                }
+            }
+
+            $global:VideoCompassProgressRenderState[$stateKey] = @{
+                ParentId = $ParentId
+                HideProgressBar = [bool]$HideProgressBar
+                Activity = $Activity
+                Status = $Status
+                CurrentOperation = $CurrentOperation
+                PercentComplete = $safePercent
+                Completed = [bool]$Completed
+                WrittenAt = $now
+            }
+            return
+        }
+
+        $statusLineWidth = Get-VideoCompassStatusLineWidth
+        if ($Completed) {
+            if (($Id -eq 1 -or $Id -eq 2) -and $global:VideoCompassProgressTextLineActive) {
+                if (-not [Console]::IsErrorRedirected) {
+                    [Console]::Error.Write(("`r" + (' ' * $statusLineWidth) + "`r"))
+                } else {
+                    Write-Host ""
+                }
+                $global:VideoCompassProgressTextLineActive = $false
+            }
+            $global:VideoCompassProgressRenderState[$stateKey] = @{
+                ParentId = $ParentId
+                HideProgressBar = [bool]$HideProgressBar
+                Activity = $Activity
+                Status = $Status
+                CurrentOperation = $CurrentOperation
+                PercentComplete = $safePercent
+                Completed = [bool]$Completed
+                WrittenAt = $now
+            }
+            return
+        }
+
+        if ($Id -eq 2 -and -not [Console]::IsErrorRedirected) {
+            $statusParts = New-Object System.Collections.Generic.List[string]
+            if (-not [string]::IsNullOrWhiteSpace($Activity)) {
+                $statusParts.Add($Activity)
+            }
+            if (-not [string]::IsNullOrWhiteSpace($Status)) {
+                $statusParts.Add($Status)
+            }
+            if (-not [string]::IsNullOrWhiteSpace($CurrentOperation)) {
+                $statusParts.Add($CurrentOperation)
+            }
+
+            $statusLine = Get-VideoCompassPaddedStatusLine -Text ($statusParts -join " | ") -TargetWidth $statusLineWidth
+            [Console]::Error.Write(("`r" + $statusLine))
+            $global:VideoCompassProgressTextLineActive = $true
+        }
+
+        $global:VideoCompassProgressRenderState[$stateKey] = @{
+            ParentId = $ParentId
+            HideProgressBar = [bool]$HideProgressBar
+            Activity = $Activity
+            Status = $Status
+            CurrentOperation = $CurrentOperation
+            PercentComplete = $safePercent
+            Completed = [bool]$Completed
+            WrittenAt = $now
+        }
         return
     }
 
@@ -1474,6 +1810,20 @@ function Invoke-VideoCompassTaskRecovery {
                 $staleTempFilesByPath[$tempKey] = $tempFile
             }
         }
+
+        $itemDirectory = Split-Path -Path $item.path -Parent
+        if (Test-Path -LiteralPath $itemDirectory) {
+            $itemBase = [System.IO.Path]::GetFileNameWithoutExtension($item.path)
+            $itemExt = Get-OutputExtension -InputPath $item.path
+            $escapedBase = [System.Management.Automation.WildcardPattern]::Escape($itemBase)
+            $partialPattern = "{0}_ffmpeg_*{1}" -f $escapedBase, $itemExt
+            foreach ($partialFile in @(Get-ChildItem -LiteralPath $itemDirectory -File -ErrorAction SilentlyContinue | Where-Object { $_.Name -like $partialPattern })) {
+                $tempKey = $partialFile.FullName.ToLowerInvariant()
+                if (-not $staleTempFilesByPath.ContainsKey($tempKey)) {
+                    $staleTempFilesByPath[$tempKey] = $partialFile
+                }
+            }
+        }
     }
 
     foreach ($parallelStateFile in @(Get-ChildItem -LiteralPath $TaskFolderPath -File -ErrorAction SilentlyContinue | Where-Object { $_.Name -like '.parallel-progress-*.json' -or $_.Name -like '.parallel-result-*.json' })) {
@@ -1656,7 +2006,7 @@ function Get-BatchProgressSummaryText {
         $parts.Add(("节省 {0}" -f (Format-Bytes -Bytes $EstimatedSavedBytes)))
     }
 
-    return ($parts -join " | ")
+    return ($parts -join " ")
 }
 
 function Test-EtaDisplayReady {
@@ -1769,6 +2119,7 @@ function Update-EncodeProgressDisplay {
     $safeCurrentDuration = [Math]::Max($CurrentDurationSec, 0.001)
     $safeCurrentOutTime = [Math]::Min([Math]::Max($CurrentOutTimeSec, 0.0), $safeCurrentDuration)
     $currentPercent = [Math]::Min(($safeCurrentOutTime / $safeCurrentDuration) * 100.0, 100.0)
+    $currentFileBucket = [Math]::Floor($currentPercent / 5) * 5
 
     $currentElapsedSec = [Math]::Max(([DateTime]::UtcNow - $CurrentStartedAtUtc).TotalSeconds, 0.001)
     $currentEtaSec = 0.0
@@ -1805,7 +2156,7 @@ function Update-EncodeProgressDisplay {
 
     if ($batchTotalMediaSec -le 0) {
         $batchPercent = [Math]::Min((([Math]::Max($batchCurrentIndex - 1, 0) + ($currentPercent / 100.0)) / $batchTotalCount) * 100.0, 100.0)
-        $batchStatus = "本轮预计剩余计算中..."
+        $batchStatus = "剩余计算中..."
         $batchOperation = ("第 {0}/{1} 个" -f $batchCurrentIndex, $batchTotalCount)
         if (-not [string]::IsNullOrWhiteSpace($batchSummaryText)) {
             $batchOperation = ("{0} | {1}" -f $batchOperation, $batchSummaryText)
@@ -1839,15 +2190,22 @@ function Update-EncodeProgressDisplay {
 
     $batchEtaReady = Test-EtaDisplayReady -PercentComplete $batchPercent -ElapsedSec $batchElapsedSec -ProcessedSec $processedMediaSec -MinimumElapsedSec 45.0 -MinimumProcessedSec 45.0
     $batchStatus = if ($batchEtaReady) {
-        "本轮预计剩余 {0}" -f (Format-DurationClock -TotalSeconds $batchEtaSec)
+        "剩余 {0}" -f (Format-DurationClock -TotalSeconds $batchEtaSec)
     } else {
-        "本轮预计剩余计算中..."
+        "剩余计算中..."
     }
     $batchOperation = ("第 {0}/{1} 个" -f $batchCurrentIndex, $batchTotalCount)
     if (-not [string]::IsNullOrWhiteSpace($batchSummaryText)) {
         $batchOperation = ("{0} | {1}" -f $batchOperation, $batchSummaryText)
     }
     Write-VideoCompassProgress -Id 2 -Activity "批量压缩任务" -Status $batchStatus -CurrentOperation $batchOperation -PercentComplete $batchPercent -HideProgressBar:$textOnlyMainProgress
+
+    $currentFilePath = $env:VIDEO_COMPASS_CURRENT_FILE_PATH
+    if (-not [string]::IsNullOrWhiteSpace($currentFilePath)) {
+        $workerName = Get-VideoCompassShortFileName -Path $currentFilePath
+        $workerStatus = ("{0} {1:N0}%" -f $workerName, $currentFileBucket)
+        Write-VideoCompassProgress -Id 21 -ParentId 2 -Activity "槽位 1" -Status $workerStatus -PercentComplete $currentPercent -MinimumPercentDelta 0.1 -HideProgressBar
+    }
 }
 
 function Show-EncodeFinalizationProgress {
@@ -1924,6 +2282,11 @@ function Invoke-FfmpegWithProgress {
                     $currentOutTimeSec = Get-FfmpegProgressSeconds -ProgressState $progressState
                     Update-EncodeProgressDisplay -CurrentDurationSec $SourceDurationSec -CurrentOutTimeSec $currentOutTimeSec -CurrentStartedAtUtc $currentStartedAtUtc
                 }
+            }
+
+            if (Test-VideoCompassAbortKeyPressed) {
+                Request-VideoCompassShutdown -Reason "用户按 q 中断"
+                break
             }
         }
 

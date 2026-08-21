@@ -53,7 +53,7 @@ try {
                 "-ContextDirectory"
                 $watchdogContextDirectory
             )
-            $watchdogProcess = Start-Process -FilePath $watchdogPowerShell -ArgumentList $watchdogArgs -WorkingDirectory $projectRoot -WindowStyle Hidden -PassThru
+            $watchdogProcess = Start-Process -FilePath $watchdogPowerShell -ArgumentList (Get-VideoCompassQuotedArgumentString -ArgumentList $watchdogArgs) -WorkingDirectory $projectRoot -WindowStyle Hidden -PassThru
 
             $commandPath = Get-VideoCompassCommandPath -FileName "compress-from-task.ps1"
             & $commandPath `
@@ -64,6 +64,10 @@ try {
                 -AudioCodec $AudioCodec `
                 -ReplaceOriginalMode $ReplaceOriginalMode `
                 -KeepBackupMode $KeepBackupMode
+
+            if ($global:VideoCompassShutdownRequested) {
+                exit 2
+            }
         }
 
         "repair-metadata" {

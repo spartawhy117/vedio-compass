@@ -133,6 +133,7 @@ function Update-ParallelBatchProgress {
         if ($worker.Item -and $worker.Item.PSObject.Properties.Match("durationSec").Count -gt 0) {
             $partialCompletedMediaSec += ([double]$worker.Item.durationSec * $fraction)
         }
+
     }
 
     $percent = 0.0
@@ -157,15 +158,15 @@ function Update-ParallelBatchProgress {
     }
 
     $status = if ($etaReady) {
-        "本轮预计剩余 $(Format-DurationClock -TotalSeconds $etaSec)"
+        "剩余 $(Format-DurationClock -TotalSeconds $etaSec)"
     } else {
-        "本轮预计剩余计算中..."
+        "剩余计算中..."
     }
 
     $currentOperationSegments = New-Object System.Collections.Generic.List[string]
-    $currentOperationSegments.Add("已完成 $CompletedCount/$BatchTotalCount")
+    $currentOperationSegments.Add("完成 $CompletedCount/$BatchTotalCount")
     $currentOperationSegments.Add("运行中 $RunningCount")
-    $currentOperationSegments.Add(("进度 {0:N1}%" -f $percent))
+    $currentOperationSegments.Add(("进度 {0:N0}%" -f $percent))
     $batchSummaryText = Get-BatchProgressSummaryText -TotalSizeBytes $BatchTotalSizeBytes -EstimatedSavedBytes $BatchEstimatedSavedBytes
     if (-not [string]::IsNullOrWhiteSpace($batchSummaryText)) {
         $currentOperationSegments.Add($batchSummaryText)
@@ -190,8 +191,8 @@ function Write-BatchSelectionSummary {
         $message = ("{0} | {1}" -f $message, $summaryText)
     }
 
-    Write-Host ""
-    Write-Host $message -ForegroundColor Cyan
+    Write-VideoCompassTuiLog ""
+    Write-VideoCompassTuiLog $message -ForegroundColor Cyan
 }
 
 function Resolve-WorkerPowerShellPath {
@@ -318,7 +319,9 @@ function Update-ParallelWorkerProgressDisplays {
         }
 
         $workerPercent = [Math]::Min([Math]::Max((ConvertTo-DoubleOrZero -Value $payload.percent), 0.0), 100.0)
-        $workerStatus = ("{0:N1}%" -f $workerPercent)
+        $workerBucket = [Math]::Floor($workerPercent / 5) * 5
+        $workerName = Get-VideoCompassShortFileName -Path $worker.Item.path
+        $workerStatus = ("{0} {1:N0}%" -f $workerName, $workerBucket)
         Write-VideoCompassProgress -Id $progressId -ParentId 2 -Activity ("槽位 {0}" -f $slotId) -Status $workerStatus -PercentComplete $workerPercent -MinimumPercentDelta 0.1 -HideProgressBar
     }
 }
@@ -385,7 +388,7 @@ function Start-EncodeJobWorker {
         $argumentList.Add("-KeepBackup")
     }
 
-    $process = Start-Process -FilePath $workerPowerShellPath -ArgumentList $argumentList -WorkingDirectory $WorkingDirectory -WindowStyle Hidden -PassThru
+    $process = Start-Process -FilePath $workerPowerShellPath -ArgumentList (Get-VideoCompassQuotedArgumentString -ArgumentList $argumentList) -WorkingDirectory $WorkingDirectory -WindowStyle Hidden -PassThru
     Add-VideoCompassProcessToJob -JobHandle $HostJobHandle -Process $process
 
     return [pscustomobject]@{
@@ -702,7 +705,9 @@ $parallelWorkerHostJobHandle = [IntPtr]::Zero
 
 $env:VIDEO_COMPASS_BATCH_TOTAL_SIZE_BYTES = $batchTotalSizeBytes.ToString([System.Globalization.CultureInfo]::InvariantCulture)
 $env:VIDEO_COMPASS_BATCH_ESTIMATED_SAVED_BYTES = $batchEstimatedSavedBytes.ToString([System.Globalization.CultureInfo]::InvariantCulture)
-$env:VIDEO_COMPASS_TEXT_ONLY_MAIN_PROGRESS = if ($ParallelCount -eq 1) { "1" } else { "0" }
+$env:VIDEO_COMPASS_TEXT_ONLY_MAIN_PROGRESS = "1"
+
+Initialize-VideoCompassTui -WorkerCount $ParallelCount
 
 if ($ParallelCount -eq 1) {
     $batchIndex = 0
@@ -713,15 +718,15 @@ if ($ParallelCount -eq 1) {
             Write-BatchSelectionSummary -BatchTotalCount $batchTotalCount -BatchTotalSizeBytes $batchTotalSizeBytes -BatchEstimatedSavedBytes $batchEstimatedSavedBytes
         }
 
-        Write-Host ""
-        Write-Host ("当前项目 {0}/{1}" -f $batchIndex, $batchTotalCount) -ForegroundColor Cyan
-        Write-Host ("源文件: {0}" -f $item.path) -ForegroundColor DarkGray
+        Write-VideoCompassTuiLog ("当前项目 {0}/{1}" -f $batchIndex, $batchTotalCount) -ForegroundColor Cyan
+        Write-VideoCompassTuiLog ("源文件: {0}" -f $item.path) -ForegroundColor DarkGray
 
         $env:VIDEO_COMPASS_BATCH_TOTAL_COUNT = [string]$batchTotalCount
         $env:VIDEO_COMPASS_BATCH_CURRENT_INDEX = [string]$batchIndex
         $env:VIDEO_COMPASS_BATCH_TOTAL_MEDIA_SEC = $batchTotalMediaSec.ToString([System.Globalization.CultureInfo]::InvariantCulture)
         $env:VIDEO_COMPASS_BATCH_COMPLETED_MEDIA_SEC = $batchCompletedMediaSec.ToString([System.Globalization.CultureInfo]::InvariantCulture)
         $env:VIDEO_COMPASS_BATCH_STARTED_AT_UTC = $batchStartedAtUtc.ToString("o")
+        $env:VIDEO_COMPASS_CURRENT_FILE_PATH = $item.path
 
         if (-not (Test-Path -LiteralPath $item.path)) {
             $item.status = "skipped"
@@ -753,16 +758,17 @@ if ($ParallelCount -eq 1) {
             $processed++
         } catch {
             if ($global:VideoCompassShutdownRequested) {
-                Write-Host ("检测到脚本中断，当前项目已重置为待处理: {0}" -f $item.path) -ForegroundColor Yellow
+                Write-VideoCompassTuiLog ("检测到中断，当前项目已重置为待处理: {0}" -f $item.path) -ForegroundColor Yellow
                 break
             }
 
             Complete-TaskItemFailure -TaskItem $item -TaskObject $task -TaskFolderPath $resolvedTaskFolder -SelectedEncoder $Encoder -ReplaceOriginalValue $replaceOriginal -KeepBackupValue $keepBackup -FailureMessage $_.Exception.Message
             $failedCount++
-            Write-Host "处理失败: $($item.path)" -ForegroundColor Red
-            Write-Host $_.Exception.Message -ForegroundColor Yellow
+            Write-VideoCompassTuiLog "处理失败: $($item.path)" -ForegroundColor Red
+            Write-VideoCompassTuiLog $_.Exception.Message -ForegroundColor Yellow
         } finally {
             Clear-VideoCompassActiveTaskContext
+            Remove-Item Env:VIDEO_COMPASS_CURRENT_FILE_PATH -ErrorAction SilentlyContinue
             $batchCompletedMediaSec += [double]$item.durationSec
         }
     }
@@ -803,9 +809,8 @@ if ($ParallelCount -eq 1) {
                     Write-BatchSelectionSummary -BatchTotalCount $batchTotalCount -BatchTotalSizeBytes $batchTotalSizeBytes -BatchEstimatedSavedBytes $batchEstimatedSavedBytes
                 }
 
-                Write-Host ""
-                Write-Host ("启动并行任务 {0}/{1}（槽位 {2}）" -f $launchIndex, $batchTotalCount, $slotId) -ForegroundColor Cyan
-                Write-Host ("源文件: {0}" -f $item.path) -ForegroundColor DarkGray
+                Write-VideoCompassTuiLog ("启动并行任务 {0}/{1}（槽位 {2}）" -f $launchIndex, $batchTotalCount, $slotId) -ForegroundColor Cyan
+                Write-VideoCompassTuiLog ("源文件: {0}" -f $item.path) -ForegroundColor DarkGray
 
                 $item.status = "processing"
                 $item.lastAttemptAt = [DateTime]::UtcNow.ToString("o")
@@ -827,6 +832,10 @@ if ($ParallelCount -eq 1) {
             Update-ParallelBatchProgress -BatchTotalCount $batchTotalCount -CompletedCount $completedCount -RunningCount $activeWorkers.Count -BatchTotalSizeBytes $batchTotalSizeBytes -BatchEstimatedSavedBytes $batchEstimatedSavedBytes -BatchTotalMediaSec $batchTotalMediaSec -BatchCompletedMediaSec $batchCompletedMediaSec -ActiveWorkers ($activeWorkers.ToArray()) -BatchStartedAtUtc $batchStartedAtUtc
             Update-ParallelWorkerProgressDisplays -ActiveWorkers $activeWorkers -ParallelTotal $ParallelCount
 
+            if (Test-VideoCompassAbortKeyPressed) {
+                Request-VideoCompassShutdown -Reason "用户按 q 中断"
+            }
+
             if ($global:VideoCompassShutdownRequested) {
                 if ($parallelWorkerHostJobHandle -ne [IntPtr]::Zero) {
                     try {
@@ -835,6 +844,8 @@ if ($ParallelCount -eq 1) {
                     }
                     $parallelWorkerHostJobHandle = [IntPtr]::Zero
                 }
+
+                [void](Stop-OrphanedEncodeProcessesForTask -TaskFolderPath $resolvedTaskFolder -TaskObject $task)
 
                 foreach ($worker in $activeWorkers.ToArray()) {
                     Reset-TaskItemToPending -TaskItem $worker.Item -TaskObject $task -TaskFolderPath $resolvedTaskFolder -SelectedEncoder $Encoder -ReplaceOriginalValue $replaceOriginal -KeepBackupValue $keepBackup -Reason "父任务中断，已重置为待处理。"
@@ -875,8 +886,8 @@ if ($ParallelCount -eq 1) {
                     Complete-TaskItemFailure -TaskItem $worker.Item -TaskObject $task -TaskFolderPath $resolvedTaskFolder -SelectedEncoder $Encoder -ReplaceOriginalValue $replaceOriginal -KeepBackupValue $keepBackup -FailureMessage $message
                     $failedCount++
                     $batchCompletedMediaSec += [double]$worker.Item.durationSec
-                    Write-Host "处理失败: $($worker.Item.path)" -ForegroundColor Red
-                    Write-Host $message -ForegroundColor Yellow
+                    Write-VideoCompassTuiLog "处理失败: $($worker.Item.path)" -ForegroundColor Red
+                    Write-VideoCompassTuiLog $message -ForegroundColor Yellow
                 }
 
                 Write-VideoCompassProgress -Id (20 + $worker.SlotId) -Activity ("并行任务槽位 {0}" -f $worker.SlotId) -Completed
@@ -895,6 +906,10 @@ if ($ParallelCount -eq 1) {
     }
 }
 
+if ($global:VideoCompassShutdownRequested) {
+    [void](Invoke-VideoCompassTaskRecovery -TaskFolderPath $resolvedTaskFolder -TaskObject $task)
+}
+
 Write-VideoCompassProgress -Id 1 -Activity "正在压缩当前文件" -Completed
 Write-VideoCompassProgress -Id 2 -Activity "批量压缩任务" -Completed
 Write-VideoCompassProgress -Id 21 -Activity "并行任务槽位 1" -Completed
@@ -911,9 +926,15 @@ Remove-Item Env:VIDEO_COMPASS_TEXT_ONLY_MAIN_PROGRESS -ErrorAction SilentlyConti
 
 $remainingPending = @($task.items | Where-Object { $_.status -eq "pending" }).Count
 
-Write-Host ""
-Write-Host "本次完成数量: $processed"
-Write-Host "本次失败数量: $failedCount"
-Write-Host "本次跳过数量: $skippedCount"
-Write-Host "剩余待处理数量: $remainingPending"
-Write-Host "任务目录: $resolvedTaskFolder"
+Write-VideoCompassTuiLog ""
+Write-VideoCompassTuiLog "本次完成数量: $processed"
+Write-VideoCompassTuiLog "本次失败数量: $failedCount"
+Write-VideoCompassTuiLog "本次跳过数量: $skippedCount"
+Write-VideoCompassTuiLog "剩余待处理数量: $remainingPending"
+Write-VideoCompassTuiLog "任务目录: $resolvedTaskFolder"
+
+Reset-VideoCompassTui
+
+if ($global:VideoCompassShutdownRequested) {
+    Write-Host "压缩已中断（按 q），返回主菜单。" -ForegroundColor Yellow
+}

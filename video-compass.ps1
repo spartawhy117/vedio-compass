@@ -54,7 +54,7 @@ function Invoke-ExecutionOperation {
         $argumentList.Add([string]$value)
     }
 
-    & $powerShellPath @argumentList
+    & $powerShellPath @argumentList | Out-Host
     return $LASTEXITCODE
 }
 
@@ -141,7 +141,7 @@ function Invoke-CompressTaskInteractive {
     $replaceOriginal = if (Read-YesNoOrDefault -Prompt "压缩成功后是否替换原文件" -DefaultValue $true) { "yes" } else { "no" }
     $keepBackup = if (Read-YesNoOrDefault -Prompt "替换原文件时是否保留备份" -DefaultValue $false) { "yes" } else { "no" }
 
-    [void](Invoke-ExecutionOperation -Operation "compress" -Parameters @{
+    $compressExitCode = Invoke-ExecutionOperation -Operation "compress" -Parameters @{
         TaskFolder = $TaskFolder
         Count = $count
         ParallelCount = $parallelCount
@@ -149,8 +149,16 @@ function Invoke-CompressTaskInteractive {
         AudioCodec = $audioCodec
         ReplaceOriginalMode = $replaceOriginal
         KeepBackupMode = $keepBackup
-    })
+    }
+
+    if ($compressExitCode -eq 2) {
+        Write-Host ""
+        Write-Host "已中断压缩，返回主菜单。" -ForegroundColor Yellow
+        return $true
+    }
+
     Wait-ForMenuReturn
+    return $false
 }
 
 function Invoke-RecoverTaskInteractive {
@@ -200,15 +208,23 @@ function Show-TaskManagementMenu {
             Write-Host "3. 删除任务目录"
             Write-Host "4. 返回任务列表"
             $choice = Read-Host "选择操作"
+            $leaveDetail = $false
             switch ($choice) {
-                "1" { Invoke-CompressTaskInteractive -TaskFolder $taskFolder; break }
-                "2" { Invoke-RecoverTaskInteractive -TaskFolder $taskFolder; break }
-                "3" { Remove-TaskFolderInteractive -TaskFolder $taskFolder; break }
-                "4" { break }
+                "1" {
+                    if (Invoke-CompressTaskInteractive -TaskFolder $taskFolder) {
+                        return
+                    }
+                }
+                "2" { Invoke-RecoverTaskInteractive -TaskFolder $taskFolder }
+                "3" { Remove-TaskFolderInteractive -TaskFolder $taskFolder; $leaveDetail = $true }
+                "4" { $leaveDetail = $true }
                 default {
                     Write-Host "输入无效。" -ForegroundColor Yellow
                     Start-Sleep -Milliseconds 700
                 }
+            }
+            if ($leaveDetail) {
+                break
             }
         }
     }
@@ -220,13 +236,28 @@ function Start-NewTaskInteractive {
     $thresholdKbps = Read-IntOrDefault -Prompt "扫描基准线码率（kbps）" -DefaultValue 4500
     $targetKbps = Read-IntOrDefault -Prompt "目标压缩码率（kbps）" -DefaultValue 3500
 
-    [void](Invoke-ExecutionOperation -Operation "scan" -Parameters @{
+    $scanExitCode = Invoke-ExecutionOperation -Operation "scan" -Parameters @{
         RootPath = $rootPath
         ThresholdKbps = $thresholdKbps
         TargetKbps = $targetKbps
-    })
+    }
 
-    $resolvedRootPath = (Resolve-Path -LiteralPath $rootPath).Path
+    if ($scanExitCode -ne 0) {
+        Write-Host ""
+        Write-Host "扫描未完成（退出码 $scanExitCode），请检查上方错误信息。" -ForegroundColor Red
+        Wait-ForMenuReturn
+        return
+    }
+
+    try {
+        $resolvedRootPath = (Resolve-Path -LiteralPath $rootPath).Path
+    } catch {
+        Write-Host ""
+        Write-Host "无法解析扫描目录：$($_.Exception.Message)" -ForegroundColor Red
+        Wait-ForMenuReturn
+        return
+    }
+
     $taskFolder = Get-TaskFolderPath -SourceRoot $resolvedRootPath -ThresholdKbps $thresholdKbps -TargetKbps $targetKbps
     if (Test-Path -LiteralPath $taskFolder) {
         Write-Host ""
@@ -236,6 +267,9 @@ function Start-NewTaskInteractive {
             Invoke-CompressTaskInteractive -TaskFolder $taskFolder
             return
         }
+    } else {
+        Write-Host ""
+        Write-Host "扫描完成后未生成任务目录。" -ForegroundColor Yellow
     }
 
     Wait-ForMenuReturn
@@ -293,7 +327,7 @@ while ($true) {
             [void](Invoke-ExecutionOperation -Operation "env-check")
             Wait-ForMenuReturn
         }
-        "5" { break }
+        "5" { return }
         default {
             Write-Host "输入无效。" -ForegroundColor Yellow
             Start-Sleep -Milliseconds 700

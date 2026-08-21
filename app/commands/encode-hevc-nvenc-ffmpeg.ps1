@@ -27,7 +27,7 @@ $videoArguments = @(
     "-c:v", "hevc_nvenc"
     "-b:v", ("{0}k" -f $VideoBitrateKbps)
     "-rc:v", "vbr"
-    "-preset:v", "p4"
+    "-preset:v", "p3"
     "-profile:v", "main"
 )
 

@@ -55,6 +55,8 @@ if (-not $files) {
     throw "目标目录下没有找到支持的视频文件。"
 }
 
+Write-Host "开始扫描视频文件，共 $($files.Count) 个（目录较大时可能需要几分钟）..." -ForegroundColor Cyan
+
 $candidates = New-Object System.Collections.Generic.List[object]
 $skippedScan = New-Object System.Collections.Generic.List[object]
 
@@ -63,6 +65,7 @@ for ($index = 0; $index -lt $files.Count; $index++) {
 
     if ((($index + 1) % 25) -eq 0 -or $index -eq 0 -or ($index + 1) -eq $files.Count) {
         Write-Progress -Activity "正在扫描视频文件" -Status "$($index + 1) / $($files.Count)" -PercentComplete ((($index + 1) / $files.Count) * 100)
+        Write-Host ("正在扫描 {0}/{1}: {2}" -f ($index + 1), $files.Count, $file.Name)
     }
 
     try {
@@ -138,6 +141,7 @@ for ($index = 0; $index -lt $files.Count; $index++) {
 }
 
 Write-Progress -Activity "正在扫描视频文件" -Completed
+Write-Host "扫描完成。" -ForegroundColor Green
 
 $orderedItems = @($candidates | Sort-Object -Property sortKey, videoBitrateKbps -Descending)
 
