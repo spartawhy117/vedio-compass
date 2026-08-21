@@ -17,6 +17,8 @@ After extracting the zip, run `start.cmd` and manage everything from the current
 - Task-based: scan results are stored under `tasks/`
 - Recoverable: interrupted jobs can be resumed
 - Multiple encoders: `qsv` / `nvenc` / `amf` / `cpu`
+- Lightweight TUI: a batch status bar on top with one live progress row per parallel worker (5% steps)
+- Press `q` to interrupt: stops compression, cleans up, and returns straight to the main menu
 
 ## Requirements
 
@@ -86,6 +88,14 @@ From the task list, you can:
 - clean temp files and parallel state files
 - delete a task folder
 
+Compression runs in a lightweight TUI: a batch status bar on top (remaining time,
+completed count, estimated savings), and one fixed progress row per parallel worker
+(file name + percentage, updated every 5%).
+
+Press `q` during compression to interrupt cleanly: it stops ffmpeg, removes partial
+outputs and parallel state files, resets unfinished items back to pending, and returns
+straight to the main menu.
+
 ## Interrupt Handling
 
 Compression runs in a dedicated execution process with a watchdog.
@@ -95,6 +105,10 @@ If the script is closed during compression, the tool will try to:
 - stop the related `ffmpeg`
 - remove leftover temp output
 - move the task back into a resumable state
+
+Pressing `q` during compression is the recommended way to stop: it cleans up and returns
+to the main menu. If you close the window directly, the watchdog and the recovery scan on
+the next launch still act as a fallback.
 
 On the next launch, it will also run recovery again for:
 
