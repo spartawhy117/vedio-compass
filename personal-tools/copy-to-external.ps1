@@ -150,20 +150,25 @@ foreach ($file in $files) {
 }
 
 $stopwatch.Stop()
-Remove-Item -LiteralPath $logPath -Force -ErrorAction SilentlyContinue
-Remove-Item -LiteralPath ($logPath + '.err') -Force -ErrorAction SilentlyContinue
 
 Write-Host ""
 Write-Host "== 完成" -ForegroundColor Cyan
 Write-Host ("   成功 {0} / 失败 {1}" -f ($files.Count - $failed.Count), $failed.Count)
 Write-Host ("   已传 {0}，耗时 {1}" -f (Format-Size $doneBytes), (Format-Eta -Seconds $stopwatch.Elapsed.TotalSeconds).Replace('约 ', ''))
+
 if ($failed.Count -gt 0) {
     Write-Host ""
     Write-Host "   失败清单：" -ForegroundColor Red
     foreach ($item in $failed) {
         Write-Host ("    {0,-32} robocopy 退出码 {1}" -f $item.Name, $item.Code) -ForegroundColor Red
     }
+    Write-Host ""
+    Write-Host ("   Robocopy 日志已保留: " + $logPath) -ForegroundColor Yellow
+    Write-Host "   失败的文件仍留在源目录，可直接重跑。" -ForegroundColor Yellow
     exit 1
 }
+
+Remove-Item -LiteralPath $logPath -Force -ErrorAction SilentlyContinue
+Remove-Item -LiteralPath ($logPath + '.err') -Force -ErrorAction SilentlyContinue
 
 exit 0
