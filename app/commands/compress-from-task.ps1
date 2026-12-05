@@ -949,14 +949,13 @@ Remove-Item Env:VIDEO_COMPASS_TEXT_ONLY_MAIN_PROGRESS -ErrorAction SilentlyConti
 
 $remainingPending = @($task.items | Where-Object { $_.status -eq "pending" }).Count
 
-Write-VideoCompassTuiLog ""
-Write-VideoCompassTuiLog "本次完成数量: $processed"
-Write-VideoCompassTuiLog "本次失败数量: $failedCount"
-Write-VideoCompassTuiLog "本次跳过数量: $skippedCount"
-Write-VideoCompassTuiLog "剩余待处理数量: $remainingPending"
-Write-VideoCompassTuiLog "任务目录: $resolvedTaskFolder"
-
 Reset-VideoCompassTui
+
+Write-Host ""
+Write-Host "== 完成" -ForegroundColor Cyan
+Write-Host ("   成功 {0} / 失败 {1} / 跳过 {2}" -f $processed, $failedCount, $skippedCount)
+Write-Host ("   剩余待处理 {0}" -f $remainingPending)
+Write-Host ("   任务目录 " + $resolvedTaskFolder)
 
 if ($global:VideoCompassShutdownRequested) {
     Write-Host "压缩已中断（按 q），返回主菜单。" -ForegroundColor Yellow

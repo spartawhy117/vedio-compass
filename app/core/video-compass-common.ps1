@@ -1,4 +1,4 @@
-Set-StrictMode -Version Latest
+﻿Set-StrictMode -Version Latest
 
 function Initialize-ConsoleEncoding {
     try {
@@ -385,7 +385,9 @@ function Reset-VideoCompassTui {
     }
 
     try {
-        [Console]::Error.Write("`n")
+        $logStartRow = [int]$global:VideoCompassTuiState.LogStartRow
+        [Console]::Error.Write(("$([char]27)[{0};1H" -f ($logStartRow + 1)))
+        [Console]::Error.Write("$([char]27)[0J")
     } catch {
     }
 
@@ -2138,7 +2140,9 @@ function Get-BatchStatusBarText {
     )
 
     $etaText = "--:--:--"
-    if ($EtaReady) {
+    if ($Percent -ge 99.9) {
+        $etaText = "00:00"
+    } elseif ($EtaReady) {
         $etaText = Format-DurationClock -TotalSeconds $EtaSec
     }
 
