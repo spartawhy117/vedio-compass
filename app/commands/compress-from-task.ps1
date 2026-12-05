@@ -157,22 +157,13 @@ function Update-ParallelBatchProgress {
         $etaReady = Test-EtaDisplayReady -PercentComplete $percent -ElapsedSec $elapsedSec -ProcessedSec $partialCompletedCount -MinimumPercent 2.0 -MinimumElapsedSec 15.0 -MinimumProcessedSec 0.2
     }
 
-    $status = if ($etaReady) {
-        "剩余 $(Format-DurationClock -TotalSeconds $etaSec)"
-    } else {
-        "剩余计算中..."
+    $speed = 0.0
+    if (($elapsedSec -gt 0) -and ($partialCompletedMediaSec -gt 0.1)) {
+        $speed = $partialCompletedMediaSec / $elapsedSec
     }
 
-    $currentOperationSegments = New-Object System.Collections.Generic.List[string]
-    $currentOperationSegments.Add("完成 $CompletedCount/$BatchTotalCount")
-    $currentOperationSegments.Add("运行中 $RunningCount")
-    $currentOperationSegments.Add(("进度 {0:N0}%" -f $percent))
-    $batchSummaryText = Get-BatchProgressSummaryText -TotalSizeBytes $BatchTotalSizeBytes -EstimatedSavedBytes $BatchEstimatedSavedBytes
-    if (-not [string]::IsNullOrWhiteSpace($batchSummaryText)) {
-        $currentOperationSegments.Add($batchSummaryText)
-    }
-    $currentOperation = $currentOperationSegments -join " | "
-    Write-VideoCompassProgress -Id 2 -Activity "批量压缩任务" -Status $status -CurrentOperation $currentOperation -PercentComplete $percent -MinimumPercentDelta 0.1 -HideProgressBar
+    $barText = Get-BatchStatusBarText -Percent $percent -CompletedCount $CompletedCount -TotalCount $BatchTotalCount -ProcessedMediaSec $partialCompletedMediaSec -TotalMediaSec $BatchTotalMediaSec -EtaSec $etaSec -EtaReady $etaReady -Speed $speed -SavedBytes $BatchEstimatedSavedBytes
+    Write-VideoCompassProgress -Id 2 -Activity "批量压缩任务" -Text $barText -PercentComplete $percent -MinimumPercentDelta 0.1 -HideProgressBar
 }
 
 function Write-BatchSelectionSummary {
@@ -312,17 +303,21 @@ function Update-ParallelWorkerProgressDisplays {
         }
 
         $worker = $activeBySlot[$slotKey]
+        $workerName = Get-VideoCompassShortFileName -Path $worker.Item.path -MaxDisplayWidth 24
         $payload = Read-ParallelWorkerPayload -FilePath $worker.ProgressFilePath
         if (-not $payload) {
-            Write-VideoCompassProgress -Id $progressId -ParentId 2 -Activity ("槽位 {0}" -f $slotId) -Status "等待上报..." -PercentComplete 0 -MinimumPercentDelta 0.1 -HideProgressBar
+            $slotText = Get-SlotStatusText -SlotId $slotId -FileName $workerName
+            Write-VideoCompassProgress -Id $progressId -ParentId 2 -Activity ("槽位 {0}" -f $slotId) -Text $slotText -PercentComplete 0 -MinimumPercentDelta 0.1 -HideProgressBar
             continue
         }
 
         $workerPercent = [Math]::Min([Math]::Max((ConvertTo-DoubleOrZero -Value $payload.percent), 0.0), 100.0)
-        $workerBucket = [Math]::Floor($workerPercent / 5) * 5
-        $workerName = Get-VideoCompassShortFileName -Path $worker.Item.path
-        $workerStatus = ("{0} {1:N0}%" -f $workerName, $workerBucket)
-        Write-VideoCompassProgress -Id $progressId -ParentId 2 -Activity ("槽位 {0}" -f $slotId) -Status $workerStatus -PercentComplete $workerPercent -MinimumPercentDelta 0.1 -HideProgressBar
+        $workerSpeed = 0.0
+        if ($payload.PSObject.Properties.Match("speed").Count -gt 0) {
+            $workerSpeed = ConvertTo-DoubleOrZero -Value ([string]$payload.speed)
+        }
+        $slotText = Get-SlotStatusText -SlotId $slotId -FileName $workerName -Percent $workerPercent -Speed $workerSpeed
+        Write-VideoCompassProgress -Id $progressId -ParentId 2 -Activity ("槽位 {0}" -f $slotId) -Text $slotText -PercentComplete $workerPercent -MinimumPercentDelta 0.1 -HideProgressBar
     }
 }
 
@@ -722,8 +717,12 @@ if ($ParallelCount -eq 1) {
             Write-BatchSelectionSummary -BatchTotalCount $batchTotalCount -BatchTotalSizeBytes $batchTotalSizeBytes -BatchEstimatedSavedBytes $batchEstimatedSavedBytes
         }
 
-        Write-VideoCompassTuiLog ("当前项目 {0}/{1}" -f $batchIndex, $batchTotalCount) -ForegroundColor Cyan
-        Write-VideoCompassTuiLog ("源文件: {0}" -f $item.path) -ForegroundColor DarkGray
+        $itemStartedAt = Get-Date
+        $sourceKbps = 0.0
+        if ($item.PSObject.Properties.Match("videoBitrateKbps").Count -gt 0) {
+            $sourceKbps = [double]$item.videoBitrateKbps
+        }
+        Write-VideoCompassTuiLog (Get-EncodeStartLogLine -Path $item.path -SourceKbps $sourceKbps -TargetKbps $task.targetKbps -DurationSec ([double]$item.durationSec)) -ForegroundColor Cyan
 
         $env:VIDEO_COMPASS_BATCH_TOTAL_COUNT = [string]$batchTotalCount
         $env:VIDEO_COMPASS_BATCH_CURRENT_INDEX = [string]$batchIndex
@@ -760,16 +759,24 @@ if ($ParallelCount -eq 1) {
             $finalEncodeResult = $encodeResult | Select-Object -Last 1
             Complete-TaskItemSuccess -TaskItem $item -TaskObject $task -TaskFolderPath $resolvedTaskFolder -SelectedEncoder $Encoder -ReplaceOriginalValue $replaceOriginal -KeepBackupValue $keepBackup -EncodeResult $finalEncodeResult
             $processed++
+
+            $outputBytes = 0.0
+            if ($finalEncodeResult -and ($finalEncodeResult.PSObject.Properties.Match("OutputPath").Count -gt 0)) {
+                $outputPath = [string]$finalEncodeResult.OutputPath
+                if ((-not [string]::IsNullOrWhiteSpace($outputPath)) -and (Test-Path -LiteralPath $outputPath)) {
+                    $outputBytes = (Get-Item -LiteralPath $outputPath).Length
+                }
+            }
+            Write-VideoCompassTuiLog (Get-EncodeDoneLogLine -Path $item.path -SourceBytes ([double]$item.sizeBytes) -OutputBytes $outputBytes -ElapsedSec ((Get-Date) - $itemStartedAt).TotalSeconds) -ForegroundColor Green
         } catch {
             if ($global:VideoCompassShutdownRequested) {
-                Write-VideoCompassTuiLog ("检测到中断，当前项目已重置为待处理: {0}" -f $item.path) -ForegroundColor Yellow
+                Write-VideoCompassTuiLog ("[中断] " + (Get-PaddedShortName -Path $item.path) + "  已重置为待处理") -ForegroundColor Yellow
                 break
             }
 
             Complete-TaskItemFailure -TaskItem $item -TaskObject $task -TaskFolderPath $resolvedTaskFolder -SelectedEncoder $Encoder -ReplaceOriginalValue $replaceOriginal -KeepBackupValue $keepBackup -FailureMessage $_.Exception.Message
             $failedCount++
-            Write-VideoCompassTuiLog "处理失败: $($item.path)" -ForegroundColor Red
-            Write-VideoCompassTuiLog $_.Exception.Message -ForegroundColor Yellow
+            Write-VideoCompassTuiLog (Get-EncodeFailureLogLine -Path $item.path -Message $_.Exception.Message) -ForegroundColor Red
         } finally {
             Clear-VideoCompassActiveTaskContext
             Remove-Item Env:VIDEO_COMPASS_CURRENT_FILE_PATH -ErrorAction SilentlyContinue
@@ -813,8 +820,11 @@ if ($ParallelCount -eq 1) {
                     Write-BatchSelectionSummary -BatchTotalCount $batchTotalCount -BatchTotalSizeBytes $batchTotalSizeBytes -BatchEstimatedSavedBytes $batchEstimatedSavedBytes
                 }
 
-                Write-VideoCompassTuiLog ("启动并行任务 {0}/{1}（槽位 {2}）" -f $launchIndex, $batchTotalCount, $slotId) -ForegroundColor Cyan
-                Write-VideoCompassTuiLog ("源文件: {0}" -f $item.path) -ForegroundColor DarkGray
+                $sourceKbps = 0.0
+                if ($item.PSObject.Properties.Match("videoBitrateKbps").Count -gt 0) {
+                    $sourceKbps = [double]$item.videoBitrateKbps
+                }
+                Write-VideoCompassTuiLog (Get-EncodeStartLogLine -Path $item.path -SourceKbps $sourceKbps -TargetKbps $task.targetKbps -DurationSec ([double]$item.durationSec)) -ForegroundColor Cyan
 
                 $item.status = "processing"
                 $item.lastAttemptAt = [DateTime]::UtcNow.ToString("o")
@@ -829,6 +839,7 @@ if ($ParallelCount -eq 1) {
                     ResultFilePath = $workerRuntime.ResultFilePath
                     SlotId = $slotId
                     Item = $item
+                    StartedAt = Get-Date
                 })
             }
 
@@ -879,6 +890,15 @@ if ($ParallelCount -eq 1) {
                     Complete-TaskItemSuccess -TaskItem $worker.Item -TaskObject $task -TaskFolderPath $resolvedTaskFolder -SelectedEncoder $Encoder -ReplaceOriginalValue $replaceOriginal -KeepBackupValue $keepBackup -EncodeResult $resultObject
                     $processed++
                     $batchCompletedMediaSec += [double]$worker.Item.durationSec
+
+                    $outputBytes = 0.0
+                    if ($resultObject.PSObject.Properties.Match("OutputPath").Count -gt 0) {
+                        $outputPath = [string]$resultObject.OutputPath
+                        if ((-not [string]::IsNullOrWhiteSpace($outputPath)) -and (Test-Path -LiteralPath $outputPath)) {
+                            $outputBytes = (Get-Item -LiteralPath $outputPath).Length
+                        }
+                    }
+                    Write-VideoCompassTuiLog (Get-EncodeDoneLogLine -Path $worker.Item.path -SourceBytes ([double]$worker.Item.sizeBytes) -OutputBytes $outputBytes -ElapsedSec ((Get-Date) - $worker.StartedAt).TotalSeconds) -ForegroundColor Green
                 } else {
                     $message = "编码任务失败。"
                     if ($resultObject -and $resultObject.Message) {
@@ -890,8 +910,7 @@ if ($ParallelCount -eq 1) {
                     Complete-TaskItemFailure -TaskItem $worker.Item -TaskObject $task -TaskFolderPath $resolvedTaskFolder -SelectedEncoder $Encoder -ReplaceOriginalValue $replaceOriginal -KeepBackupValue $keepBackup -FailureMessage $message
                     $failedCount++
                     $batchCompletedMediaSec += [double]$worker.Item.durationSec
-                    Write-VideoCompassTuiLog "处理失败: $($worker.Item.path)" -ForegroundColor Red
-                    Write-VideoCompassTuiLog $message -ForegroundColor Yellow
+                    Write-VideoCompassTuiLog (Get-EncodeFailureLogLine -Path $worker.Item.path -Message $message) -ForegroundColor Red
                 }
 
                 Write-VideoCompassProgress -Id (20 + $worker.SlotId) -Activity ("并行任务槽位 {0}" -f $worker.SlotId) -Completed

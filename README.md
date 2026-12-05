@@ -2,34 +2,19 @@
 
 [中文](./README.md) | [English](./README.en.md)
 
-一个面向 Windows 的视频库扫描与批量压缩工具。
-
-解压后直接运行 `start.cmd`，就可以在当前目录里：
-
-- 新建扫描任务
-- 继续已有压缩任务
-- 清理中断残留
-- 做环境检查
+Windows 上的视频库扫描与批量压缩工具。解压后双击 `start.cmd` 即可用。
 
 ## 特点
 
-- 单入口：不需要分别点多个 `.ps1`
-- 任务化：扫描结果会写入 `tasks/`
-- 可恢复：中断后可以继续处理
-- 多编码器：支持 `qsv` / `nvenc` / `amf` / `cpu`
-- 轻量 TUI：压缩时顶部显示批量状态栏，每个并行任务一行实时进度（按 5% 步进）
-- 按 `q` 中断：压缩中按 `q` 立即停止并清理，直接返回主菜单
+- 单入口：一个 `start.cmd` 覆盖全部操作
+- 任务化：扫描结果写入 `tasks/`，中断后可续跑
+- 多编码器：`qsv` / `nvenc` / `amf` / `cpu`，优先走硬件编码
+- 轻量 TUI：顶部显示总进度、完成数、剩余时间、实时速度、已省空间，每路一行进度
+- 按 `q` 中断：停止并清理后直接回主菜单
 
 ## 环境要求
 
-- Windows
-- PowerShell 5.1 或 PowerShell 7+
-- `ffmpeg.exe`
-- `ffprobe.exe`
-
-工具会优先从 `PATH` 查找 `ffmpeg.exe` 和 `ffprobe.exe`。
-
-如果想先检查环境：
+Windows + PowerShell 5.1 或 7+，需要 `ffmpeg.exe` / `ffprobe.exe` 在 `PATH` 中。
 
 ```powershell
 pwsh -NoProfile -ExecutionPolicy Bypass -File .\app\commands\check-video-compass-env.ps1
@@ -37,160 +22,66 @@ pwsh -NoProfile -ExecutionPolicy Bypass -File .\app\commands\check-video-compass
 
 ## 快速开始
 
-### 1. 启动
+双击 `start.cmd`（或 `pwsh -File .\video-compass.ps1`）进入菜单：
 
-直接双击：
-
-```text
-start.cmd
-```
-
-或手动执行：
-
-```powershell
-pwsh -NoProfile -ExecutionPolicy Bypass -File .\video-compass.ps1
-```
-
-### 2. 选择操作
-
-启动后会进入统一菜单：
-
-1. 开始新任务
-2. 管理已有任务
+1. 开始新任务 —— 问扫描目录、阈值码率、目标码率
+2. 管理已有任务 —— 查看摘要、继续压缩、清理恢复、删除任务
 3. 清理与恢复
 4. 环境检查
-5. 退出
 
-### 3. 新建任务
+扫描后生成 `tasks/<目录名>__scan-4500__target-3500/`，内含 `task.json`、`summary.txt`、`history.log`。
 
-扫描时会询问：
+压缩时顶部状态栏显示总进度、完成数、已处理时长、剩余时间、速度、已省空间；每个并行槽位一行（文件名 + 百分比 + 速度）。日志行统一为「名字 + 码率变化 + 时长」和「名字 + 体积变化 + 耗时」。
 
-- 扫描目录
-- 扫描阈值码率
-- 目标压缩码率
+## 编码器与档位选择
 
-扫描完成后会生成任务目录，例如：
+| 编码器 | 硬件 | 档位 | 选择原因 |
+| --- | --- | --- | --- |
+| `qsv` | Intel 核显 | `veryfast` + 核显解码 | 188 fps，比 `medium` 快 1.43 倍；解码也交给核显再快 8.8% |
+| `nvenc` | NVIDIA | `p5` | 真实片源实测拐点：比 p3 体积小 4.8%；p7 慢一倍零收益；p1 会把码率冲到 112% |
+| `amf` | AMD | `quality speed` | AMF 最快档 |
+| `cpu` | CPU | x265 `fast` | 109 fps，比 `medium` 快 1.24 倍；无硬件可用时兜底 |
 
-```text
-tasks/<目录名>__scan-4500__target-3500/
-  task.json
-  summary.txt
-  history.log
-```
+本机实测（1080p30 → 3500 kbps，i7-12700 + UHD 770 + RTX 2060）：`qsv` 约 6.9 倍速 / 0.8 核，`nvenc` 约 10 倍速，`cpu` 约 3.6 倍速 / 11.6 核。
 
-### 4. 继续压缩
+**并行建议**：并行数选 2 只比单路快约 1.4 倍（硬件编码器只有一套，两路共享），但 CPU 依然几乎不占，建议开 2 路。
 
-从任务列表中选择一个已有任务后，可以：
+**共同约定**：目标码率由任务决定（默认 3500 kbps）；音频 `aac 320k` / 48000 Hz；`-fps_mode cfr`；`-sn` 丢字幕；未设 `-maxrate` / `-bufsize`，复杂场景码率会略高于目标。
 
-- 查看摘要
-- 继续压缩待处理项
-- 重置中断状态
-- 清理临时文件和并行状态文件
-- 删除任务目录
+核显解码仅对 `h264` / `hevc` / `vp9` / `av1` / `mpeg2video` 启用，其余自动退回软解；硬解失败也会重试一次软解。需要强制软解时加 `-NoHardwareDecode`。
 
-压缩时会进入一个轻量 TUI 视图：顶部是批量状态栏（剩余时间、完成数量、预计节省空间），
-下面每个并行任务一行固定进度（文件名 + 百分比，每 5% 更新一次）。
-
-压缩过程中按 `q` 可以主动中断：停止 ffmpeg、删除半成品输出和并行状态文件、
-把未完成项重置回待处理，然后直接返回主菜单。
+> 档位依据实测：速度为 ffmpeg 内部计时（每档 2 次取中位数），画质用 SSIM 与源对比。合成素材对档位不敏感（NVENC p1–p7 的 SSIM 差 < 0.0005），所以定档用真实影片片段。
 
 ## 中断与恢复
 
-压缩任务运行在独立执行进程中，并带有 watchdog。
+压缩运行在独立进程并带 watchdog。按 `q` 是最推荐的停止方式（会清理并回菜单）；直接关窗口则由 watchdog 和下次启动的恢复扫描兜底。
 
-如果压缩过程中脚本被关闭，工具会尽量：
-
-- 停止对应 `ffmpeg`
-- 删除遗留临时输出
-- 把任务恢复为可继续状态
-
-推荐在压缩中按 `q` 主动中断（会完成清理并返回主菜单）；如果直接关闭窗口，
-仍由 watchdog 和下次启动时的恢复扫描兜底。
-
-下次启动时还会再次做恢复扫描，处理：
-
-- `processing -> pending`
-- 遗留 `.codex-temp-*`
-- 遗留 `.parallel-progress-*` / `.parallel-result-*`
-- 遗留 `.watchdog-*` 目录（正在使用的 watchdog 上下文会被跳过）
-- 遗留 `ffmpeg` / worker 进程
+恢复扫描会处理 `processing → pending`、遗留 `.codex-temp-*` / `.parallel-progress-*` / `.parallel-result-*` / `.watchdog-*`，以及遗留 `ffmpeg` 与 worker 进程。
 
 ## 目录结构
 
-用户最关心的目录通常只有这些：
-
 ```text
 video-compass/
-  start.cmd
-  video-compass.ps1
-  VERSION
-  tasks/
-  app/
-  README.md
-  README.en.md
+  start.cmd          入口
+  video-compass.ps1  主菜单
+  VERSION            版本号唯一来源
+  tasks/             任务数据
+  app/core/          公共逻辑
+  app/commands/      功能命令
+  app/runtime/       执行会话与 watchdog
 ```
-
-说明：
-
-- `VERSION`：版本号的唯一来源，菜单标题和打包产物名都读它
-- `tasks/`：任务数据目录
-- `app/`：内部脚本目录
-- `app/core/`：公共逻辑
-- `app/commands/`：功能命令
-- `app/runtime/`：执行会话与 watchdog
-
-## 任务文件
-
-每个任务目录包含：
-
-- `task.json`：任务状态
-- `summary.txt`：任务摘要
-- `history.log`：处理历史
 
 ## 构建与发版
 
-版本号只有一个来源：仓库根目录的 `VERSION` 文件。菜单标题直接读它，打包脚本也用它命名产物。
-
-发版时在仓库根目录执行：
+版本号只读 `VERSION`。发版执行：
 
 ```powershell
 pwsh -NoProfile -ExecutionPolicy Bypass -File .\build\package.ps1
 ```
 
-产物写入 `release/`：
-
-```text
-release/
-  video-compass-<版本号>/
-  video-compass-<版本号>.zip
-```
-
-脚本会逐步校验，任何一步失败都会中止打包：
-
-- 清单中的文件必须齐全（根目录固定文件 + `app/` 下全部 `.ps1`）
-- `app/` 下出现非 `.ps1` 文件时直接报错，避免误发包
-- 所有待发布的 `.ps1` 先做语法解析
-- 暂存目录的文件集合与 SHA256 必须和源文件一致
-- 压缩包内每个条目的 SHA256 必须和源文件一致
-
-可选参数：
-
-| 参数 | 作用 |
-| --- | --- |
-| `-Version 6.2` | 本次临时指定版本号（不改 `VERSION`，与文件不一致时告警） |
-| `-OutputDirectory build\out` | 指定输出目录，默认 `release` |
-| `-Force` | 允许覆盖已存在的同名目录与压缩包 |
-| `-SkipArchive` | 只生成目录，不生成 zip |
-| `-SkipSyntaxCheck` | 跳过语法预检 |
-
-几点说明：
-
-- 压缩包条目时间戳固定，同样的源码重复打包会得到逐字节相同的 zip，可用 `Get-FileHash` 对账
-- 脚本不会自动打 tag，只在结束时打印建议的 `git tag` / `git push` 命令
-- `release/` 已在 `.gitignore` 中，发布产物不入库，版本以 tag 和 `VERSION` 为准
+产物写入 `release/video-compass-<版本号>/` 与同名 zip。脚本会校验清单齐全、`app/` 下无非 `.ps1` 文件、所有脚本语法、暂存与归档的 SHA256，任一步失败即中止。常用参数：`-Version` / `-OutputDirectory` / `-Force` / `-SkipArchive`。压缩包条目时间戳固定，同样源码重复打包逐字节一致。
 
 ## 说明
 
-- 当前只支持 Windows
-- 当前不提供跨平台支持承诺
-- `e2e/` 仅用于开发验证，不属于最终 release 发包内容
+- 仅支持 Windows
+- `e2e/` 仅用于开发验证，不进入发布包

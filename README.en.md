@@ -2,34 +2,19 @@
 
 [中文](./README.md) | [English](./README.en.md)
 
-A Windows-first tool for scanning and batch-compressing video libraries.
-
-After extracting the zip, run `start.cmd` and manage everything from the current folder:
-
-- create scan tasks
-- resume existing compression tasks
-- clean interrupted leftovers
-- run environment checks
+A Windows tool for scanning and batch-compressing video libraries. Extract the zip and run `start.cmd`.
 
 ## Highlights
 
-- Single entry: no need to launch multiple `.ps1` files manually
-- Task-based: scan results are stored under `tasks/`
-- Recoverable: interrupted jobs can be resumed
-- Multiple encoders: `qsv` / `nvenc` / `amf` / `cpu`
-- Lightweight TUI: a batch status bar on top with one live progress row per parallel worker (5% steps)
-- Press `q` to interrupt: stops compression, cleans up, and returns straight to the main menu
+- Single entry: one `start.cmd` covers everything
+- Task-based: scan results live in `tasks/`, interrupted jobs can resume
+- Multiple encoders: `qsv` / `nvenc` / `amf` / `cpu`, hardware first
+- Lightweight TUI: overall progress, completed count, remaining time, live speed and saved space on top, one row per parallel slot
+- Press `q` to interrupt: stops, cleans up and returns to the menu
 
 ## Requirements
 
-- Windows
-- PowerShell 5.1 or PowerShell 7+
-- `ffmpeg.exe`
-- `ffprobe.exe`
-
-The tool looks for `ffmpeg.exe` and `ffprobe.exe` in `PATH` first.
-
-To verify your environment:
+Windows + PowerShell 5.1 or 7+, with `ffmpeg.exe` / `ffprobe.exe` on `PATH`.
 
 ```powershell
 pwsh -NoProfile -ExecutionPolicy Bypass -File .\app\commands\check-video-compass-env.ps1
@@ -37,164 +22,66 @@ pwsh -NoProfile -ExecutionPolicy Bypass -File .\app\commands\check-video-compass
 
 ## Quick Start
 
-### 1. Launch
+Run `start.cmd` (or `pwsh -File .\video-compass.ps1`) to open the menu:
 
-Double-click:
-
-```text
-start.cmd
-```
-
-Or run manually:
-
-```powershell
-pwsh -NoProfile -ExecutionPolicy Bypass -File .\video-compass.ps1
-```
-
-### 2. Choose an action
-
-The main menu includes:
-
-1. Start a new task
-2. Manage existing tasks
+1. Start a new task - asks for source folder, scan threshold bitrate, target bitrate
+2. Manage existing tasks - view summary, resume compression, clean and recover, delete task
 3. Clean and recover
 4. Environment check
-5. Exit
 
-### 3. Create a task
+Scanning creates `tasks/<folder>__scan-4500__target-3500/` containing `task.json`, `summary.txt` and `history.log`.
 
-The scan flow asks for:
+During compression the top bar shows overall progress, completed count, processed duration, remaining time, speed and saved space; each parallel slot gets one row (file name + percentage + speed). Log lines always read "name + bitrate change + duration" on start and "name + size change + elapsed" on finish.
 
-- source folder
-- scan bitrate threshold
-- target bitrate
+## Encoders and Preset Choices
 
-After scanning, a task folder will be created, for example:
+| Encoder | Hardware | Preset | Why this preset |
+| --- | --- | --- | --- |
+| `qsv` | Intel iGPU | `veryfast` + iGPU decode | 188 fps, 1.43x faster than `medium`; decoding on the iGPU adds another 8.8% |
+| `nvenc` | NVIDIA | `p5` | Measured sweet spot on real footage: 4.8% smaller than p3; p7 doubles the time for nothing; p1 overshoots the target bitrate by 12% |
+| `amf` | AMD | `quality speed` | AMF's fastest tier |
+| `cpu` | CPU | x265 `fast` | 109 fps, 1.24x faster than `medium`; fallback when no hardware encoder exists |
 
-```text
-tasks/<folder>__scan-4500__target-3500/
-  task.json
-  summary.txt
-  history.log
-```
+Measured on this machine (1080p30 to 3500 kbps, i7-12700 + UHD 770 + RTX 2060): `qsv` about 6.9x realtime at 0.8 cores, `nvenc` about 10x realtime, `cpu` about 3.6x realtime at 11.6 cores.
 
-### 4. Resume compression
+**Parallel jobs**: 2 jobs are only about 1.4x faster than one (a single hardware encoder engine is shared), but the CPU stays mostly free, so 2 is still recommended.
 
-From the task list, you can:
+**Shared conventions**: target bitrate comes from the task (3500 kbps by default); audio `aac 320k` / 48000 Hz; `-fps_mode cfr`; `-sn` drops subtitles; no `-maxrate` / `-bufsize`, so complex scenes slightly exceed the target.
 
-- view the summary
-- resume pending items
-- reset interrupted states
-- clean temp files and parallel state files
-- delete a task folder
+iGPU decoding is enabled only for `h264` / `hevc` / `vp9` / `av1` / `mpeg2video`; other codecs fall back to software automatically, and a failed hardware decode retries once in software. Add `-NoHardwareDecode` to force software decoding.
 
-Compression runs in a lightweight TUI: a batch status bar on top (remaining time,
-completed count, estimated savings), and one fixed progress row per parallel worker
-(file name + percentage, updated every 5%).
-
-Press `q` during compression to interrupt cleanly: it stops ffmpeg, removes partial
-outputs and parallel state files, resets unfinished items back to pending, and returns
-straight to the main menu.
+> Presets come from measurements: speed is ffmpeg's own timer (median of 2 runs), quality is SSIM against the source. Synthetic material is insensitive to tiers (NVENC p1-p7 stay within 0.0005 SSIM), so tiers were picked from real movie footage.
 
 ## Interrupt Handling
 
-Compression runs in a dedicated execution process with a watchdog.
+Compression runs in a separate process with a watchdog. Pressing `q` is the recommended way to stop (it cleans up and returns to the menu); closing the window falls back to the watchdog and the recovery scan on next launch.
 
-If the script is closed during compression, the tool will try to:
+The recovery scan handles `processing -> pending`, leftover `.codex-temp-*` / `.parallel-progress-*` / `.parallel-result-*` / `.watchdog-*`, plus leftover `ffmpeg` and worker processes.
 
-- stop the related `ffmpeg`
-- remove leftover temp output
-- move the task back into a resumable state
-
-Pressing `q` during compression is the recommended way to stop: it cleans up and returns
-to the main menu. If you close the window directly, the watchdog and the recovery scan on
-the next launch still act as a fallback.
-
-On the next launch, it will also run recovery again for:
-
-- `processing -> pending`
-- leftover `.codex-temp-*`
-- leftover `.parallel-progress-*` / `.parallel-result-*`
-- leftover `.watchdog-*` directories (the in-use watchdog context is skipped)
-- leftover `ffmpeg` / worker processes
-
-## Directory Layout
-
-The main user-facing structure is:
+## Layout
 
 ```text
 video-compass/
-  start.cmd
-  video-compass.ps1
-  VERSION
-  tasks/
-  app/
-  README.md
-  README.en.md
+  start.cmd          entry point
+  video-compass.ps1  main menu
+  VERSION            single source of the version
+  tasks/             task data
+  app/core/          shared logic
+  app/commands/      commands
+  app/runtime/       execution session and watchdog
 ```
-
-Notes:
-
-- `VERSION`: the single source of truth for the version number, read by both the menu title and the packaging script
-- `tasks/`: task data
-- `app/`: internal scripts
-- `app/core/`: shared logic
-- `app/commands/`: feature commands
-- `app/runtime/`: execution session and watchdog
-
-## Task Files
-
-Each task folder contains:
-
-- `task.json`: task state
-- `summary.txt`: task summary
-- `history.log`: processing history
 
 ## Build and Release
 
-The version number has a single source of truth: the `VERSION` file in the repository root.
-The menu title reads it directly, and the packaging script uses it to name artifacts.
-
-To build a release, run from the repository root:
+The version comes from `VERSION`. To build a release:
 
 ```powershell
 pwsh -NoProfile -ExecutionPolicy Bypass -File .\build\package.ps1
 ```
 
-Artifacts are written to `release/`:
-
-```text
-release/
-  video-compass-<version>/
-  video-compass-<version>.zip
-```
-
-The script verifies the package and aborts at the first failure:
-
-- every manifest entry exists (fixed root files + all `.ps1` under `app/`)
-- any non-`.ps1` file under `app/` is a hard error, so stray files never ship
-- every `.ps1` to be shipped is parsed for syntax errors first
-- staged files match the source by both file set and SHA256
-- every archive entry matches the matching source file by SHA256
-
-Options:
-
-| Option | Purpose |
-| --- | --- |
-| `-Version 6.2` | Override the version for this run (does not modify `VERSION`; warns on mismatch) |
-| `-OutputDirectory build\out` | Write elsewhere; defaults to `release` |
-| `-Force` | Allow overwriting an existing package with the same name |
-| `-SkipArchive` | Produce the folder only, no zip |
-| `-SkipSyntaxCheck` | Skip the syntax pre-flight |
-
-Notes:
-
-- Archive entry timestamps are fixed, so rebuilding the same source yields a byte-identical zip that can be checked with `Get-FileHash`
-- The script never creates tags; it only prints the suggested `git tag` / `git push` commands
-- `release/` is gitignored, so artifacts stay out of the repository; tags and `VERSION` define a release
+Artifacts go to `release/video-compass-<version>/` plus a zip of the same name. The script verifies the manifest, rejects non-`.ps1` files under `app/`, parses every script, and checks SHA256 for both the staging folder and archive entries - it aborts on the first failure. Options: `-Version` / `-OutputDirectory` / `-Force` / `-SkipArchive`. Archive timestamps are fixed, so rebuilding the same source yields a byte-identical zip.
 
 ## Notes
 
 - Windows only
-- No cross-platform support promise for now
-- `e2e/` is for development validation only and is not included in the final release package
+- `e2e/` is for development only and is not shipped

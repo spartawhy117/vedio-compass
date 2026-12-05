@@ -1,4 +1,4 @@
-﻿Set-StrictMode -Version Latest
+Set-StrictMode -Version Latest
 
 function Initialize-ConsoleEncoding {
     try {
@@ -314,7 +314,7 @@ function Initialize-VideoCompassTui {
     $separator = ('-' * (Get-VideoCompassStatusLineWidth))
     Write-VideoCompassTuiRow -Row 0 -Text "正在准备压缩任务..."
     for ($slot = 1; $slot -le $WorkerCount; $slot++) {
-        Write-VideoCompassTuiRow -Row $slot -Text ("槽位 {0}: 等待中..." -f $slot)
+        Write-VideoCompassTuiRow -Row $slot -Text (Get-SlotStatusText -SlotId $slot)
     }
     Write-VideoCompassTuiRow -Row ($WorkerCount + 1) -Text $separator
     Write-VideoCompassTuiRow -Row ($WorkerCount + 2) -Text "按 q 可中断压缩并返回主菜单。"
@@ -422,6 +422,8 @@ function Write-VideoCompassProgress {
 
         [string]$CurrentOperation = "",
 
+        [string]$Text = "",
+
         [double]$PercentComplete = 0.0,
 
         [switch]$Completed,
@@ -482,22 +484,36 @@ function Write-VideoCompassProgress {
         }
 
         if ($global:VideoCompassTuiState -and $global:VideoCompassTuiState.Active) {
-            if (-not $Completed) {
+            $slotIndex = 0
+            if (($Id -gt 20) -and ($ParentId -eq 2)) {
+                $slotIndex = $Id - 20
+            }
+            $slotValid = ($slotIndex -ge 1 -and $slotIndex -le $global:VideoCompassTuiState.WorkerCount)
+
+            if ($Completed) {
+                if ($slotValid) {
+                    Write-VideoCompassTuiRow -Row $slotIndex -Text (Get-SlotStatusText -SlotId $slotIndex)
+                }
+            } else {
                 if ($Id -eq 2) {
-                    $statusParts = New-Object System.Collections.Generic.List[string]
-                    if (-not [string]::IsNullOrWhiteSpace($Activity)) {
-                        $statusParts.Add($Activity)
+                    $barText = $Text
+                    if ([string]::IsNullOrWhiteSpace($barText)) {
+                        $statusParts = New-Object System.Collections.Generic.List[string]
+                        if (-not [string]::IsNullOrWhiteSpace($Activity)) {
+                            $statusParts.Add($Activity)
+                        }
+                        if (-not [string]::IsNullOrWhiteSpace($Status)) {
+                            $statusParts.Add($Status)
+                        }
+                        if (-not [string]::IsNullOrWhiteSpace($CurrentOperation)) {
+                            $statusParts.Add($CurrentOperation)
+                        }
+                        $barText = ($statusParts -join " | ")
                     }
-                    if (-not [string]::IsNullOrWhiteSpace($Status)) {
-                        $statusParts.Add($Status)
-                    }
-                    if (-not [string]::IsNullOrWhiteSpace($CurrentOperation)) {
-                        $statusParts.Add($CurrentOperation)
-                    }
-                    Write-VideoCompassTuiRow -Row 0 -Text ($statusParts -join " | ")
-                } elseif ($Id -gt 20 -and $ParentId -eq 2) {
-                    $slot = $Id - 20
-                    if ($slot -ge 1 -and $slot -le $global:VideoCompassTuiState.WorkerCount) {
+                    Write-VideoCompassTuiRow -Row 0 -Text $barText
+                } elseif ($slotValid) {
+                    $slotText = $Text
+                    if ([string]::IsNullOrWhiteSpace($slotText)) {
                         $slotParts = New-Object System.Collections.Generic.List[string]
                         if (-not [string]::IsNullOrWhiteSpace($Activity)) {
                             $slotParts.Add($Activity)
@@ -505,8 +521,9 @@ function Write-VideoCompassProgress {
                         if (-not [string]::IsNullOrWhiteSpace($Status)) {
                             $slotParts.Add($Status)
                         }
-                        Write-VideoCompassTuiRow -Row $slot -Text ($slotParts -join " | ")
+                        $slotText = ($slotParts -join " | ")
                     }
+                    Write-VideoCompassTuiRow -Row $slotIndex -Text $slotText
                 }
             }
 
@@ -547,18 +564,22 @@ function Write-VideoCompassProgress {
         }
 
         if ($Id -eq 2 -and -not [Console]::IsErrorRedirected) {
-            $statusParts = New-Object System.Collections.Generic.List[string]
-            if (-not [string]::IsNullOrWhiteSpace($Activity)) {
-                $statusParts.Add($Activity)
-            }
-            if (-not [string]::IsNullOrWhiteSpace($Status)) {
-                $statusParts.Add($Status)
-            }
-            if (-not [string]::IsNullOrWhiteSpace($CurrentOperation)) {
-                $statusParts.Add($CurrentOperation)
+            $plainText = $Text
+            if ([string]::IsNullOrWhiteSpace($plainText)) {
+                $statusParts = New-Object System.Collections.Generic.List[string]
+                if (-not [string]::IsNullOrWhiteSpace($Activity)) {
+                    $statusParts.Add($Activity)
+                }
+                if (-not [string]::IsNullOrWhiteSpace($Status)) {
+                    $statusParts.Add($Status)
+                }
+                if (-not [string]::IsNullOrWhiteSpace($CurrentOperation)) {
+                    $statusParts.Add($CurrentOperation)
+                }
+                $plainText = ($statusParts -join " | ")
             }
 
-            $statusLine = Get-VideoCompassPaddedStatusLine -Text ($statusParts -join " | ") -TargetWidth $statusLineWidth
+            $statusLine = Get-VideoCompassPaddedStatusLine -Text $plainText -TargetWidth $statusLineWidth
             [Console]::Error.Write(("`r" + $statusLine))
             $global:VideoCompassProgressTextLineActive = $true
         }
@@ -2096,10 +2117,113 @@ function Format-DurationClock {
     $span = [TimeSpan]::FromSeconds($rounded)
 
     if ($span.TotalHours -ge 1) {
-        return $span.ToString("hh\:mm\:ss")
+        $totalHours = [int][Math]::Floor($span.TotalHours)
+        return ("{0:00}:{1:00}:{2:00}" -f $totalHours, $span.Minutes, $span.Seconds)
     }
 
-    return $span.ToString("mm\:ss")
+    return ("{0:00}:{1:00}" -f $span.Minutes, $span.Seconds)
+}
+
+function Get-BatchStatusBarText {
+    param(
+        [double]$Percent = 0.0,
+        [int]$CompletedCount = 0,
+        [int]$TotalCount = 0,
+        [double]$ProcessedMediaSec = 0.0,
+        [double]$TotalMediaSec = 0.0,
+        [double]$EtaSec = 0.0,
+        [bool]$EtaReady = $false,
+        [double]$Speed = 0.0,
+        [double]$SavedBytes = 0.0
+    )
+
+    $etaText = "--:--:--"
+    if ($EtaReady) {
+        $etaText = Format-DurationClock -TotalSeconds $EtaSec
+    }
+
+    $parts = New-Object System.Collections.Generic.List[string]
+    $parts.Add(("总进度 {0,5:N1}%" -f $Percent))
+    $parts.Add(("完成 {0}/{1}" -f $CompletedCount, $TotalCount))
+    if ($TotalMediaSec -gt 0) {
+        $parts.Add(("已处理 {0} / {1}" -f (Format-DurationClock -TotalSeconds $ProcessedMediaSec), (Format-DurationClock -TotalSeconds $TotalMediaSec)))
+    }
+    $parts.Add(("剩余 " + $etaText))
+    if ($Speed -gt 0) {
+        $parts.Add(("速度 {0:N2}x" -f $Speed))
+    }
+    if ($SavedBytes -gt 0) {
+        $parts.Add(("已省 " + (Format-Bytes -Bytes $SavedBytes)))
+    }
+
+    return ($parts -join "  |  ")
+}
+
+function Get-SlotStatusText {
+    param(
+        [int]$SlotId = 1,
+        [string]$FileName = "",
+        [double]$Percent = 0.0,
+        [double]$Speed = 0.0
+    )
+
+    $name = $FileName
+    if ([string]::IsNullOrWhiteSpace($name)) {
+        return ("槽位 {0}: 等待中..." -f $SlotId)
+    }
+
+    $text = ("槽位 {0}: {1,-24} {2,5:N1}%" -f $SlotId, $name, $Percent)
+    if ($Speed -gt 0) {
+        $text += ("  {0,5:N2}x" -f $Speed)
+    }
+    return $text
+}
+
+function Get-PaddedShortName {
+    param(
+        [string]$Path,
+        [int]$NameWidth = 24
+    )
+
+    $shortName = Get-VideoCompassShortFileName -Path $Path -MaxDisplayWidth $NameWidth
+    return (Get-VideoCompassPaddedStatusLine -Text $shortName -TargetWidth $NameWidth)
+}
+
+function Get-EncodeStartLogLine {
+    param(
+        [string]$Path,
+        [double]$SourceKbps = 0.0,
+        [int]$TargetKbps = 0,
+        [double]$DurationSec = 0.0,
+        [int]$NameWidth = 24
+    )
+
+    $name = Get-PaddedShortName -Path $Path -NameWidth $NameWidth
+    return ("[开始] {0}  {1,5:F0} kbps -> {2}k  {3}" -f $name, $SourceKbps, $TargetKbps, (Format-DurationClock -TotalSeconds $DurationSec))
+}
+
+function Get-EncodeDoneLogLine {
+    param(
+        [string]$Path,
+        [double]$SourceBytes = 0.0,
+        [double]$OutputBytes = 0.0,
+        [double]$ElapsedSec = 0.0,
+        [int]$NameWidth = 24
+    )
+
+    $name = Get-PaddedShortName -Path $Path -NameWidth $NameWidth
+    return ("[完成] {0}  {1} -> {2}  耗时 {3}" -f $name, (Format-Bytes -Bytes $SourceBytes), (Format-Bytes -Bytes $OutputBytes), (Format-DurationClock -TotalSeconds $ElapsedSec))
+}
+
+function Get-EncodeFailureLogLine {
+    param(
+        [string]$Path,
+        [string]$Message = "",
+        [int]$NameWidth = 24
+    )
+
+    $name = Get-PaddedShortName -Path $Path -NameWidth $NameWidth
+    return ("[失败] {0}  {1}" -f $name, $Message)
 }
 
 function Get-BatchProgressSummaryText {
@@ -2187,7 +2311,9 @@ function Write-ParallelProgressSnapshot {
 
         [string]$CurrentOperation = "",
 
-        [double]$EtaSec = 0.0
+        [double]$EtaSec = 0.0,
+
+        [double]$Speed = 0.0
     )
 
     $progressFile = $env:VIDEO_COMPASS_PARALLEL_PROGRESS_FILE
@@ -2201,6 +2327,7 @@ function Write-ParallelProgressSnapshot {
         status = $Status
         currentOperation = $CurrentOperation
         etaSec = [Math]::Round($EtaSec, 2)
+        speed = [Math]::Round($Speed, 3)
         updatedAt = [DateTime]::UtcNow.ToString("o")
     }
 
@@ -2230,28 +2357,17 @@ function Update-EncodeProgressDisplay {
     $safeCurrentDuration = [Math]::Max($CurrentDurationSec, 0.001)
     $safeCurrentOutTime = [Math]::Min([Math]::Max($CurrentOutTimeSec, 0.0), $safeCurrentDuration)
     $currentPercent = [Math]::Min(($safeCurrentOutTime / $safeCurrentDuration) * 100.0, 100.0)
-    $currentFileBucket = [Math]::Floor($currentPercent / 5) * 5
 
     $currentElapsedSec = [Math]::Max(([DateTime]::UtcNow - $CurrentStartedAtUtc).TotalSeconds, 0.001)
-    $currentEtaSec = 0.0
-    if ($safeCurrentOutTime -gt 0.1) {
-        $currentRate = $safeCurrentOutTime / $currentElapsedSec
-        if ($currentRate -gt 0) {
-            $currentEtaSec = [Math]::Max(($safeCurrentDuration - $safeCurrentOutTime) / $currentRate, 0.0)
-        }
+    $currentSpeed = 0.0
+    if ($currentElapsedSec -gt 0) {
+        $currentSpeed = $safeCurrentOutTime / $currentElapsedSec
     }
 
-    $currentEtaReady = Test-EtaDisplayReady -PercentComplete $currentPercent -ElapsedSec $currentElapsedSec -ProcessedSec $safeCurrentOutTime
-    $currentStatus = if ($currentEtaReady) {
-        "当前文件预计剩余 {0}" -f (Format-DurationClock -TotalSeconds $currentEtaSec)
-    } else {
-        "当前文件预计剩余估算中..."
-    }
     $textOnlyMainProgress = Test-VideoCompassTextOnlyMainProgress
-    $currentSnapshotEtaSec = if ($currentEtaReady) { $currentEtaSec } else { 0.0 }
-    $currentOperation = ("已编码 {0:N1}%" -f $currentPercent)
-    Write-VideoCompassProgress -Id 1 -Activity "正在压缩当前文件" -Status $currentStatus -CurrentOperation $currentOperation -PercentComplete $currentPercent -HideProgressBar:$textOnlyMainProgress
-    Write-ParallelProgressSnapshot -Percent $currentPercent -Status $currentStatus -CurrentOperation $currentOperation -EtaSec $currentSnapshotEtaSec
+    $currentStatus = ("已编码 {0:N1}%" -f $currentPercent)
+    Write-VideoCompassProgress -Id 1 -Activity "正在压缩当前文件" -Status $currentStatus -PercentComplete $currentPercent -HideProgressBar:$textOnlyMainProgress
+    Write-ParallelProgressSnapshot -Percent $currentPercent -Status $currentStatus -CurrentOperation "" -EtaSec 0.0 -Speed $currentSpeed
 
     $batchTotalCount = [int](ConvertTo-DoubleOrZero -Value $env:VIDEO_COMPASS_BATCH_TOTAL_COUNT)
     if ($batchTotalCount -le 0) {
@@ -2261,61 +2377,46 @@ function Update-EncodeProgressDisplay {
     $batchCurrentIndex = [int](ConvertTo-DoubleOrZero -Value $env:VIDEO_COMPASS_BATCH_CURRENT_INDEX)
     $batchTotalMediaSec = ConvertTo-DoubleOrZero -Value $env:VIDEO_COMPASS_BATCH_TOTAL_MEDIA_SEC
     $batchCompletedMediaSec = ConvertTo-DoubleOrZero -Value $env:VIDEO_COMPASS_BATCH_COMPLETED_MEDIA_SEC
-    $batchTotalSizeBytes = ConvertTo-DoubleOrZero -Value $env:VIDEO_COMPASS_BATCH_TOTAL_SIZE_BYTES
     $batchEstimatedSavedBytes = ConvertTo-DoubleOrZero -Value $env:VIDEO_COMPASS_BATCH_ESTIMATED_SAVED_BYTES
-    $batchSummaryText = Get-BatchProgressSummaryText -TotalSizeBytes $batchTotalSizeBytes -EstimatedSavedBytes $batchEstimatedSavedBytes
 
-    if ($batchTotalMediaSec -le 0) {
-        $batchPercent = [Math]::Min((([Math]::Max($batchCurrentIndex - 1, 0) + ($currentPercent / 100.0)) / $batchTotalCount) * 100.0, 100.0)
-        $batchStatus = "剩余计算中..."
-        $batchOperation = ("第 {0}/{1} 个" -f $batchCurrentIndex, $batchTotalCount)
-        if (-not [string]::IsNullOrWhiteSpace($batchSummaryText)) {
-            $batchOperation = ("{0} | {1}" -f $batchOperation, $batchSummaryText)
-        }
-        Write-VideoCompassProgress -Id 2 -Activity "批量压缩任务" -Status $batchStatus -CurrentOperation $batchOperation -PercentComplete $batchPercent -HideProgressBar:$textOnlyMainProgress
-        return
+    $completedCount = [Math]::Max($batchCurrentIndex - 1, 0)
+    $processedMediaSec = 0.0
+    $batchPercent = 0.0
+
+    if ($batchTotalMediaSec -gt 0) {
+        $processedMediaSec = [Math]::Min($batchCompletedMediaSec + $safeCurrentOutTime, $batchTotalMediaSec)
+        $batchPercent = [Math]::Min(($processedMediaSec / $batchTotalMediaSec) * 100.0, 100.0)
+    } else {
+        $batchPercent = [Math]::Min((($completedCount + ($currentPercent / 100.0)) / $batchTotalCount) * 100.0, 100.0)
     }
 
-    $processedMediaSec = [Math]::Min($batchCompletedMediaSec + $safeCurrentOutTime, $batchTotalMediaSec)
-    $batchPercent = [Math]::Min(($processedMediaSec / $batchTotalMediaSec) * 100.0, 100.0)
-
-    $batchStartedAtUtc = $null
+    $batchElapsedSec = 0.0
     if ($env:VIDEO_COMPASS_BATCH_STARTED_AT_UTC) {
         $parsedBatchStartedAt = [DateTime]::MinValue
         if ([DateTime]::TryParse($env:VIDEO_COMPASS_BATCH_STARTED_AT_UTC, [ref]$parsedBatchStartedAt)) {
-            $batchStartedAtUtc = $parsedBatchStartedAt.ToUniversalTime()
+            $batchElapsedSec = [Math]::Max(([DateTime]::UtcNow - $parsedBatchStartedAt.ToUniversalTime()).TotalSeconds, 0.001)
         }
     }
 
+    $batchSpeed = 0.0
     $batchEtaSec = 0.0
-    $batchElapsedSec = 0.0
-    if ($batchStartedAtUtc) {
-        $batchElapsedSec = [Math]::Max(([DateTime]::UtcNow - $batchStartedAtUtc).TotalSeconds, 0.001)
-        if ($processedMediaSec -gt 0.1) {
-            $batchRate = $processedMediaSec / $batchElapsedSec
-            if ($batchRate -gt 0) {
-                $batchEtaSec = [Math]::Max(($batchTotalMediaSec - $processedMediaSec) / $batchRate, 0.0)
-            }
+    $batchEtaReady = $false
+    if (($batchElapsedSec -gt 0) -and ($processedMediaSec -gt 0.1)) {
+        $batchSpeed = $processedMediaSec / $batchElapsedSec
+        if (($batchTotalMediaSec -gt 0.1) -and ($batchSpeed -gt 0)) {
+            $batchEtaSec = [Math]::Max(($batchTotalMediaSec - $processedMediaSec) / $batchSpeed, 0.0)
         }
+        $batchEtaReady = Test-EtaDisplayReady -PercentComplete $batchPercent -ElapsedSec $batchElapsedSec -ProcessedSec $processedMediaSec -MinimumElapsedSec 45.0 -MinimumProcessedSec 45.0
     }
 
-    $batchEtaReady = Test-EtaDisplayReady -PercentComplete $batchPercent -ElapsedSec $batchElapsedSec -ProcessedSec $processedMediaSec -MinimumElapsedSec 45.0 -MinimumProcessedSec 45.0
-    $batchStatus = if ($batchEtaReady) {
-        "剩余 {0}" -f (Format-DurationClock -TotalSeconds $batchEtaSec)
-    } else {
-        "剩余计算中..."
-    }
-    $batchOperation = ("第 {0}/{1} 个" -f $batchCurrentIndex, $batchTotalCount)
-    if (-not [string]::IsNullOrWhiteSpace($batchSummaryText)) {
-        $batchOperation = ("{0} | {1}" -f $batchOperation, $batchSummaryText)
-    }
-    Write-VideoCompassProgress -Id 2 -Activity "批量压缩任务" -Status $batchStatus -CurrentOperation $batchOperation -PercentComplete $batchPercent -HideProgressBar:$textOnlyMainProgress
+    $barText = Get-BatchStatusBarText -Percent $batchPercent -CompletedCount $completedCount -TotalCount $batchTotalCount -ProcessedMediaSec $processedMediaSec -TotalMediaSec $batchTotalMediaSec -EtaSec $batchEtaSec -EtaReady $batchEtaReady -Speed $batchSpeed -SavedBytes $batchEstimatedSavedBytes
+    Write-VideoCompassProgress -Id 2 -Activity "批量压缩任务" -Text $barText -PercentComplete $batchPercent -HideProgressBar:$textOnlyMainProgress
 
     $currentFilePath = $env:VIDEO_COMPASS_CURRENT_FILE_PATH
     if (-not [string]::IsNullOrWhiteSpace($currentFilePath)) {
-        $workerName = Get-VideoCompassShortFileName -Path $currentFilePath
-        $workerStatus = ("{0} {1:N0}%" -f $workerName, $currentFileBucket)
-        Write-VideoCompassProgress -Id 21 -ParentId 2 -Activity "槽位 1" -Status $workerStatus -PercentComplete $currentPercent -MinimumPercentDelta 0.1 -HideProgressBar
+        $workerName = Get-VideoCompassShortFileName -Path $currentFilePath -MaxDisplayWidth 24
+        $slotText = Get-SlotStatusText -SlotId 1 -FileName $workerName -Percent $currentPercent -Speed $currentSpeed
+        Write-VideoCompassProgress -Id 21 -ParentId 2 -Activity "槽位 1" -Text $slotText -PercentComplete $currentPercent -MinimumPercentDelta 0.1 -HideProgressBar
     }
 }
 
