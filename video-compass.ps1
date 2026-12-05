@@ -172,6 +172,7 @@ function Invoke-RecoverTaskInteractive {
     Write-Host ("已重置 processing: {0}" -f $result.ResetProcessingCount)
     Write-Host ("已删除临时文件: {0}" -f $result.RemovedTempFileCount)
     Write-Host ("已删除并行状态文件: {0}" -f $result.RemovedParallelStateFileCount)
+    Write-Host ("已删除遗留 watchdog 目录: {0}" -f $result.RemovedWatchdogContextCount)
     Write-Host ("已停止遗留进程: {0}" -f $result.StoppedOrphanProcessCount)
     Wait-ForMenuReturn
 }
@@ -309,9 +310,15 @@ function Show-RecoveryMenu {
     }
 }
 
+$videoCompassVersion = Get-VideoCompassVersion
+
 while ($true) {
     Clear-VideoCompassScreen
-    Write-Host "Video Compass" -ForegroundColor Cyan
+    if ($videoCompassVersion) {
+        Write-Host ("Video Compass v{0}" -f $videoCompassVersion) -ForegroundColor Cyan
+    } else {
+        Write-Host "Video Compass" -ForegroundColor Cyan
+    }
     Write-Host "1. 开始新任务"
     Write-Host "2. 管理已有任务"
     Write-Host "3. 清理与恢复"

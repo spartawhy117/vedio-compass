@@ -115,6 +115,7 @@ On the next launch, it will also run recovery again for:
 - `processing -> pending`
 - leftover `.codex-temp-*`
 - leftover `.parallel-progress-*` / `.parallel-result-*`
+- leftover `.watchdog-*` directories (the in-use watchdog context is skipped)
 - leftover `ffmpeg` / worker processes
 
 ## Directory Layout
@@ -125,6 +126,7 @@ The main user-facing structure is:
 video-compass/
   start.cmd
   video-compass.ps1
+  VERSION
   tasks/
   app/
   README.md
@@ -133,6 +135,7 @@ video-compass/
 
 Notes:
 
+- `VERSION`: the single source of truth for the version number, read by both the menu title and the packaging script
 - `tasks/`: task data
 - `app/`: internal scripts
 - `app/core/`: shared logic
@@ -146,6 +149,49 @@ Each task folder contains:
 - `task.json`: task state
 - `summary.txt`: task summary
 - `history.log`: processing history
+
+## Build and Release
+
+The version number has a single source of truth: the `VERSION` file in the repository root.
+The menu title reads it directly, and the packaging script uses it to name artifacts.
+
+To build a release, run from the repository root:
+
+```powershell
+pwsh -NoProfile -ExecutionPolicy Bypass -File .\build\package.ps1
+```
+
+Artifacts are written to `release/`:
+
+```text
+release/
+  video-compass-<version>/
+  video-compass-<version>.zip
+```
+
+The script verifies the package and aborts at the first failure:
+
+- every manifest entry exists (fixed root files + all `.ps1` under `app/`)
+- any non-`.ps1` file under `app/` is a hard error, so stray files never ship
+- every `.ps1` to be shipped is parsed for syntax errors first
+- staged files match the source by both file set and SHA256
+- every archive entry matches the matching source file by SHA256
+
+Options:
+
+| Option | Purpose |
+| --- | --- |
+| `-Version 6.2` | Override the version for this run (does not modify `VERSION`; warns on mismatch) |
+| `-OutputDirectory build\out` | Write elsewhere; defaults to `release` |
+| `-Force` | Allow overwriting an existing package with the same name |
+| `-SkipArchive` | Produce the folder only, no zip |
+| `-SkipSyntaxCheck` | Skip the syntax pre-flight |
+
+Notes:
+
+- Archive entry timestamps are fixed, so rebuilding the same source yields a byte-identical zip that can be checked with `Get-FileHash`
+- The script never creates tags; it only prints the suggested `git tag` / `git push` commands
+- `release/` is gitignored, so artifacts stay out of the repository; tags and `VERSION` define a release
 
 ## Notes
 

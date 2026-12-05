@@ -49,6 +49,41 @@ function Get-VideoCompassProjectRoot {
     return (Get-VideoCompassInstallRoot)
 }
 
+function Get-VideoCompassVersion {
+    $candidateRoots = @(
+        (Get-VideoCompassInstallRoot),
+        (Get-VideoCompassProjectRoot)
+    )
+
+    foreach ($root in $candidateRoots) {
+        if ([string]::IsNullOrWhiteSpace($root)) {
+            continue
+        }
+
+        $versionPath = Join-Path -Path $root -ChildPath "VERSION"
+        if (-not (Test-Path -LiteralPath $versionPath)) {
+            continue
+        }
+
+        try {
+            $rawVersion = (Get-Content -LiteralPath $versionPath -TotalCount 1 -ErrorAction Stop)
+        } catch {
+            continue
+        }
+
+        if ($null -eq $rawVersion) {
+            continue
+        }
+
+        $version = ([string]$rawVersion).Trim()
+        if ($version) {
+            return $version
+        }
+    }
+
+    return $null
+}
+
 function Get-VideoCompassAppRoot {
     return (Join-Path -Path (Get-VideoCompassInstallRoot) -ChildPath "app")
 }
@@ -1784,6 +1819,80 @@ function Stop-OrphanedEncodeProcessesForTask {
     return $stoppedCount
 }
 
+function Remove-StaleWatchdogContextDirectories {
+    param(
+        [Parameter(Mandatory = $true)]
+        [string]$TaskFolderPath
+    )
+
+    $removedCount = 0
+    if (-not (Test-Path -LiteralPath $TaskFolderPath)) {
+        return $removedCount
+    }
+
+    $candidateDirectories = @(
+        Get-ChildItem -LiteralPath $TaskFolderPath -Directory -Force -ErrorAction SilentlyContinue |
+            Where-Object { $_.Name.StartsWith(".watchdog-", [System.StringComparison]::OrdinalIgnoreCase) }
+    )
+
+    if ($candidateDirectories.Count -le 0) {
+        return $removedCount
+    }
+
+    $activeContextPath = $null
+    if (-not [string]::IsNullOrWhiteSpace($env:VIDEO_COMPASS_WATCHDOG_CONTEXT_DIR)) {
+        try {
+            $activeContextPath = ([System.IO.Path]::GetFullPath($env:VIDEO_COMPASS_WATCHDOG_CONTEXT_DIR)).ToLowerInvariant()
+        } catch {
+            $activeContextPath = $null
+        }
+    }
+
+    $liveWatchdogCommandLines = @()
+    try {
+        $liveWatchdogCommandLines = @(
+            Get-CimInstance Win32_Process -ErrorAction SilentlyContinue |
+                Where-Object {
+                    $_.ProcessId -ne $PID -and
+                    $_.CommandLine -and
+                    $_.Name -in @("powershell.exe", "pwsh.exe") -and
+                    $_.CommandLine -like "*invoke-watchdog.ps1*"
+                } |
+                ForEach-Object { ([string]$_.CommandLine).ToLowerInvariant() }
+        )
+    } catch {
+        $liveWatchdogCommandLines = @()
+    }
+
+    foreach ($directory in $candidateDirectories) {
+        $directoryPath = ([System.IO.Path]::GetFullPath($directory.FullName)).ToLowerInvariant()
+
+        if ($activeContextPath -and ($directoryPath -eq $activeContextPath)) {
+            continue
+        }
+
+        $isInUse = $false
+        foreach ($commandLine in $liveWatchdogCommandLines) {
+            if ($commandLine.Contains($directoryPath)) {
+                $isInUse = $true
+                break
+            }
+        }
+
+        if ($isInUse) {
+            continue
+        }
+
+        try {
+            Remove-Item -LiteralPath $directory.FullName -Recurse -Force
+            $removedCount++
+        } catch {
+        }
+    }
+
+    return $removedCount
+}
+
 function Invoke-VideoCompassTaskRecovery {
     param(
         [Parameter(Mandatory = $true)]
@@ -1801,6 +1910,7 @@ function Invoke-VideoCompassTaskRecovery {
     $removedTempFileCount = 0
     $removedParallelStateFileCount = 0
     $stoppedOrphanProcessCount = Stop-OrphanedEncodeProcessesForTask -TaskFolderPath $TaskFolderPath -TaskObject $TaskObject
+    $removedWatchdogContextCount = Remove-StaleWatchdogContextDirectories -TaskFolderPath $TaskFolderPath
     $staleTempFilesByPath = @{}
 
     foreach ($item in @($TaskObject.items | Where-Object { $_.status -ne "done" -and -not [string]::IsNullOrWhiteSpace($_.path) })) {
@@ -1850,11 +1960,11 @@ function Invoke-VideoCompassTaskRecovery {
         $resetProcessingCount++
     }
 
-    if ($resetProcessingCount -gt 0 -or $removedTempFileCount -gt 0 -or $removedParallelStateFileCount -gt 0 -or $stoppedOrphanProcessCount -gt 0) {
+    if ($resetProcessingCount -gt 0 -or $removedTempFileCount -gt 0 -or $removedParallelStateFileCount -gt 0 -or $removedWatchdogContextCount -gt 0 -or $stoppedOrphanProcessCount -gt 0) {
         $TaskObject.updatedAt = [DateTime]::UtcNow.ToString("o")
         Save-TaskFile -TaskFolder $TaskFolderPath -Task $TaskObject
         Write-TaskSummary -TaskFolder $TaskFolderPath -Task $TaskObject
-        Append-HistoryLine -TaskFolder $TaskFolderPath -Line ("{0}`t{1}`t{2}`t{3}`t{4}`t{5}`t{6}`t{7}" -f [DateTime]::UtcNow.ToString("o"), "-", $EncoderForRecoveryLog, $TaskObject.targetKbps, "reset_processing", $ReplaceOriginal, $KeepBackup, ("恢复了 {0} 个中断项目，删除了 {1} 个临时文件，删除了 {2} 个并行状态文件，停止了 {3} 个遗留编码进程" -f $resetProcessingCount, $removedTempFileCount, $removedParallelStateFileCount, $stoppedOrphanProcessCount))
+        Append-HistoryLine -TaskFolder $TaskFolderPath -Line ("{0}`t{1}`t{2}`t{3}`t{4}`t{5}`t{6}`t{7}" -f [DateTime]::UtcNow.ToString("o"), "-", $EncoderForRecoveryLog, $TaskObject.targetKbps, "reset_processing", $ReplaceOriginal, $KeepBackup, ("恢复了 {0} 个中断项目，删除了 {1} 个临时文件，删除了 {2} 个并行状态文件，删除了 {3} 个遗留 watchdog 目录，停止了 {4} 个遗留编码进程" -f $resetProcessingCount, $removedTempFileCount, $removedParallelStateFileCount, $removedWatchdogContextCount, $stoppedOrphanProcessCount))
 
         if ($stoppedOrphanProcessCount -gt 0) {
             Start-Sleep -Milliseconds 800
@@ -1865,6 +1975,7 @@ function Invoke-VideoCompassTaskRecovery {
         ResetProcessingCount = $resetProcessingCount
         RemovedTempFileCount = $removedTempFileCount
         RemovedParallelStateFileCount = $removedParallelStateFileCount
+        RemovedWatchdogContextCount = $removedWatchdogContextCount
         StoppedOrphanProcessCount = $stoppedOrphanProcessCount
     }
 }

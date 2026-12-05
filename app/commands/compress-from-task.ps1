@@ -600,6 +600,7 @@ $recoveryResult = Invoke-VideoCompassTaskRecovery -TaskFolderPath $resolvedTaskF
 $resetProcessingCount = [int]$recoveryResult.ResetProcessingCount
 $removedTempFileCount = [int]$recoveryResult.RemovedTempFileCount
 $removedParallelStateFileCount = [int]$recoveryResult.RemovedParallelStateFileCount
+$removedWatchdogContextCount = [int]$recoveryResult.RemovedWatchdogContextCount
 $stoppedOrphanProcessCount = [int]$recoveryResult.StoppedOrphanProcessCount
 if ($resetProcessingCount -gt 0) {
     Write-Host ("检测到 {0} 个上次中断的处理中项目，已重置为待处理。" -f $resetProcessingCount) -ForegroundColor Yellow
@@ -609,6 +610,9 @@ if ($removedTempFileCount -gt 0) {
 }
 if ($removedParallelStateFileCount -gt 0) {
     Write-Host ("已清理遗留并行状态文件 {0} 个。" -f $removedParallelStateFileCount) -ForegroundColor Yellow
+}
+if ($removedWatchdogContextCount -gt 0) {
+    Write-Host ("已清理遗留 watchdog 目录 {0} 个。" -f $removedWatchdogContextCount) -ForegroundColor Yellow
 }
 if ($stoppedOrphanProcessCount -gt 0) {
     Write-Host ("已停止遗留编码进程 {0} 个。" -f $stoppedOrphanProcessCount) -ForegroundColor Yellow

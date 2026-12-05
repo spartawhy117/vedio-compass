@@ -1,11 +1,10 @@
 tasks/*
 !tasks/.gitkeep
 plan.md
-build/*.zip
-build/package-temp-*/
+build/*
+!build/package.ps1
 e2e/workspace/
 test/
-excalidraw.log
 .tmp-smoke-sample/
 .tmp-job-test/
 .tmp-job-test-2/

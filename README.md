@@ -112,6 +112,7 @@ tasks/<目录名>__scan-4500__target-3500/
 - `processing -> pending`
 - 遗留 `.codex-temp-*`
 - 遗留 `.parallel-progress-*` / `.parallel-result-*`
+- 遗留 `.watchdog-*` 目录（正在使用的 watchdog 上下文会被跳过）
 - 遗留 `ffmpeg` / worker 进程
 
 ## 目录结构
@@ -122,6 +123,7 @@ tasks/<目录名>__scan-4500__target-3500/
 video-compass/
   start.cmd
   video-compass.ps1
+  VERSION
   tasks/
   app/
   README.md
@@ -130,6 +132,7 @@ video-compass/
 
 说明：
 
+- `VERSION`：版本号的唯一来源，菜单标题和打包产物名都读它
 - `tasks/`：任务数据目录
 - `app/`：内部脚本目录
 - `app/core/`：公共逻辑
@@ -143,6 +146,48 @@ video-compass/
 - `task.json`：任务状态
 - `summary.txt`：任务摘要
 - `history.log`：处理历史
+
+## 构建与发版
+
+版本号只有一个来源：仓库根目录的 `VERSION` 文件。菜单标题直接读它，打包脚本也用它命名产物。
+
+发版时在仓库根目录执行：
+
+```powershell
+pwsh -NoProfile -ExecutionPolicy Bypass -File .\build\package.ps1
+```
+
+产物写入 `release/`：
+
+```text
+release/
+  video-compass-<版本号>/
+  video-compass-<版本号>.zip
+```
+
+脚本会逐步校验，任何一步失败都会中止打包：
+
+- 清单中的文件必须齐全（根目录固定文件 + `app/` 下全部 `.ps1`）
+- `app/` 下出现非 `.ps1` 文件时直接报错，避免误发包
+- 所有待发布的 `.ps1` 先做语法解析
+- 暂存目录的文件集合与 SHA256 必须和源文件一致
+- 压缩包内每个条目的 SHA256 必须和源文件一致
+
+可选参数：
+
+| 参数 | 作用 |
+| --- | --- |
+| `-Version 6.2` | 本次临时指定版本号（不改 `VERSION`，与文件不一致时告警） |
+| `-OutputDirectory build\out` | 指定输出目录，默认 `release` |
+| `-Force` | 允许覆盖已存在的同名目录与压缩包 |
+| `-SkipArchive` | 只生成目录，不生成 zip |
+| `-SkipSyntaxCheck` | 跳过语法预检 |
+
+几点说明：
+
+- 压缩包条目时间戳固定，同样的源码重复打包会得到逐字节相同的 zip，可用 `Get-FileHash` 对账
+- 脚本不会自动打 tag，只在结束时打印建议的 `git tag` / `git push` 命令
+- `release/` 已在 `.gitignore` 中，发布产物不入库，版本以 tag 和 `VERSION` 为准
 
 ## 说明
 
